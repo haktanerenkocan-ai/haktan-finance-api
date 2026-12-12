@@ -1,6 +1,6 @@
 # TEFAS Sheets Bridge
 
-![Version](https://img.shields.io/badge/version-v6.0.0-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-v6.0.1-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
 ![pytefas](https://img.shields.io/badge/Data-pytefas-f59e0b?style=flat-square)
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
