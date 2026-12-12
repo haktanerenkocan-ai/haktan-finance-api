@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: tefas-sheets-bridge
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --workers 1 --threads 2 --timeout 120
+    envVars:
+      - key: APP_TITLE
+        value: TEFAS SHEETS BRIDGE
+      - key: APP_SUBTITLE
+        value: Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli
+      - key: DEFAULT_FUNDS
+        value: AFT,GUH,KZL,GTL,AK3
+      - key: CACHE_TTL_SEC
+        value: "900"
+      - key: ADMIN_TOKEN
+        sync: false
