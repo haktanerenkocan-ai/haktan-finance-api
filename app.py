@@ -9,13 +9,22 @@ from pytefas import Crawler
 app = Flask(__name__)
 tefas_crawler = Crawler()
 
+# ============================================================
+# ORTAM DEĞİŞKENLERİ & YAPILANDIRMA (HERKES KENDİNE GÖRE AYARLAYABİLİR)
+# ============================================================
+APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
+APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
+DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
+DEFAULT_FUNDS = [k.strip().upper() for k in DEFAULT_FUNDS_RAW.split(",") if k.strip()]
+CACHE_SURESI = int(os.environ.get("CACHE_TTL_SEC", 900))  # Varsayılan: 15 dakika (900 sn)
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()   # Boş bırakılırsa önbellek temizleme şifresiz çalışır
+
 # Türkiye Saat Dilimi (GMT+3)
 TR_TZ = timezone(timedelta(hours=3))
 BASLANGIC_ZAMANI = time.time()
 
-# Fon Bazlı Akıllı Önbellek (15 Dakika = 900 sn)
+# Fon Bazlı Akıllı Önbellek
 FUND_CACHE = {}
-CACHE_SURESI = 900
 
 # Son 12 İsteği Tutan Hafif Log Kuyruğu
 ISLEM_LOGLARI = deque(maxlen=12)
@@ -159,7 +168,7 @@ def get_pytefas_data(kodlar, force_refresh=False):
         else:
             TEFAS_DURUM = {
                 "aktif": False,
-                "mesaj": "TEFAS boş yanıt döndürdü (Bakım çalışması olabilir).",
+                "mesaj": "TEFAS boş yanıt döndürdü (Planlı bakım çalışması olabilir).",
                 "son_kontrol": zaman_etiketi
             }
             for kod in eksik_kodlar:
@@ -197,7 +206,7 @@ def get_pytefas_data(kodlar, force_refresh=False):
     return sonuclar_fiyat, sonuclar_degisim, detaylar
 
 # ============================================================
-# GOOGLE SHEETS ENDPOINT'LERİ (YAPISI %100 KORUNDU)
+# GOOGLE SHEETS ENDPOINT'LERİ
 # ============================================================
 @app.route('/toplu_fiyat')
 def get_toplu_fiyat():
@@ -256,7 +265,8 @@ def api_sistem_durumu():
     FUND_CACHE.update(aktif_cache)
 
     if TEFAS_DURUM["aktif"] is None:
-        get_pytefas_data(["AFT"], force_refresh=False)
+        test_kodu = DEFAULT_FUNDS[0] if DEFAULT_FUNDS else "AFT"
+        get_pytefas_data([test_kodu], force_refresh=False)
 
     en_yakin_bitis = 0
     if FUND_CACHE:
@@ -268,6 +278,8 @@ def api_sistem_durumu():
         "cache_adet": len(FUND_CACHE),
         "cache_kodlar": list(FUND_CACHE.keys()),
         "cache_kalan_sn": en_yakin_bitis,
+        "cache_ttl": CACHE_SURESI,
+        "admin_required": bool(ADMIN_TOKEN),
         "tefas_durum": TEFAS_DURUM,
         "loglar": list(ISLEM_LOGLARI),
         "sunucu_saati": simdi_str()
@@ -275,6 +287,13 @@ def api_sistem_durumu():
 
 @app.route('/api/cache_temizle', methods=['POST'])
 def api_cache_temizle():
+    if ADMIN_TOKEN:
+        data = request.get_json(silent=True) or {}
+        gelen_token = (request.headers.get("X-Admin-Token") or data.get("token") or "").strip()
+        if gelen_token != ADMIN_TOKEN:
+            log_ekle("Web Panel", "Cache Temizle", "Yetkisiz Deneme", 0.5, "Reddedildi")
+            return jsonify({"ok": False, "mesaj": "Geçersiz yönetici şifresi!"}), 403
+
     adet = len(FUND_CACHE)
     FUND_CACHE.clear()
     gc.collect()
@@ -282,14 +301,14 @@ def api_cache_temizle():
     return jsonify({"ok": True, "silinen": adet})
 
 # ============================================================
-# ANA SAYFA (HEK PYS FİNANS API MERKEZİ ARAYÜZÜ)
+# ANA SAYFA (TEFAS SHEETS BRIDGE KONTROL MERKEZİ)
 # ============================================================
 HTML_PANEL = r"""<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>HEK PYS // Finans API Merkezi</title>
+<title>{{ app_title }} // Finans API Merkezi</title>
 <style>
   :root {
     --bg: #090d16;
@@ -398,14 +417,26 @@ HTML_PANEL = r"""<!DOCTYPE html>
   .neg { color: var(--red); font-weight: 600; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
   .empty-state { text-align: center; padding: 28px; color: var(--muted); font-size: 0.88rem; }
+
+  footer {
+    margin-top: 28px; padding-top: 18px; border-top: 1px solid var(--border);
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 12px; font-size: 0.78rem; color: var(--muted);
+  }
+  footer a { color: #60a5fa; text-decoration: none; }
+  footer a:hover { text-decoration: underline; }
+  .disclaimer {
+    width: 100%; background: rgba(245, 158, 11, 0.06); border: 1px solid rgba(245, 158, 11, 0.2);
+    color: #d1d5db; padding: 10px 14px; border-radius: 8px; font-size: 0.76rem; margin-bottom: 8px;
+  }
 </style>
 </head>
 <body>
 <div class="container">
   <header>
     <div class="brand">
-      <h1>HEK PYS // FİNANS API MERKEZİ <span class="ver">v5.6</span></h1>
-      <p>HEK Portföy Yönetim Sistemi • TEFAS Veri Köprüsü & Önbellek İzleyici</p>
+      <h1>{{ app_title }} <span class="ver">v6.0</span></h1>
+      <p>{{ app_subtitle }}</p>
     </div>
     <div class="header-right">
       <div class="status-pill" id="piyasaPill">
@@ -423,17 +454,17 @@ HTML_PANEL = r"""<!DOCTYPE html>
     <div class="stat-card">
       <div class="stat-label">Kesintisiz Uptime</div>
       <div class="stat-val mono" id="uptimeVal">--:--:--</div>
-      <div class="stat-sub">10 dk Keep-Alive Korumalı</div>
+      <div class="stat-sub">Keep-Alive Uyku Korumalı</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">Render Bellek (RAM)</div>
+      <div class="stat-label">Sunucu Bellek (RAM)</div>
       <div class="stat-val mono" id="ramVal">-- MB / 512 MB</div>
       <div class="ram-bar"><div class="ram-fill" id="ramFill"></div></div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Önbellek (Cache) Havuzu</div>
       <div class="stat-val mono" id="cacheVal">0 Fon</div>
-      <div class="stat-sub" id="cacheSub">TTL: 15 Dakika</div>
+      <div class="stat-sub" id="cacheSub">TTL: {{ cache_dk }} Dakika</div>
       <div class="cache-tags" id="cacheTags"></div>
     </div>
     <div class="stat-card">
@@ -450,15 +481,14 @@ HTML_PANEL = r"""<!DOCTYPE html>
     </div>
 
     <div class="quick-btns">
-      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3')">Aktif Sepet (GTL, KZL, AFT, AK3)</button>
-      <button onclick="hizliTest('GTL')">GTL</button>
-      <button onclick="hizliTest('KZL')">KZL</button>
-      <button onclick="hizliTest('AFT')">AFT</button>
-      <button onclick="hizliTest('AK3')">AK3</button>
+      <button class="portfolio" onclick="hizliTest('{{ default_funds_str }}')">Örnek Sepet ({{ default_funds_str }})</button>
+      {% for fon in default_funds %}
+      <button onclick="hizliTest('{{ fon }}')">{{ fon }}</button>
+      {% endfor %}
     </div>
 
     <div class="search-row">
-      <input type="text" id="kodInput" placeholder="Fon kodlarını yazın (Örn: GTL, KZL, AFT, AK3)" value="GTL,KZL,AFT,AK3">
+      <input type="text" id="kodInput" placeholder="Fon kodlarını virgülle yazın (Örn: AFT, GUH, KZL)" value="{{ default_funds_str }}">
       <button class="primary" onclick="fonSorgula(false)">Fiyatları Getir</button>
       <button onclick="fonSorgula(true)">Zorla Canlı Çek</button>
     </div>
@@ -477,7 +507,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     </div>
 
     <div class="endpoint-bar">
-      <span>Google Sheets Bağlantısı: <strong style="color:var(--emerald);">Aktif (/toplu_fiyat & /toplu_degisim)</strong></span>
+      <span>Google Sheets API Uçları: <strong style="color:var(--emerald);">/toplu_fiyat & /toplu_degisim</strong></span>
       <button onclick="endpointKopyala()" id="copyBtn">Test JSON Linkini Kopyala</button>
     </div>
   </div>
@@ -496,15 +526,25 @@ HTML_PANEL = r"""<!DOCTYPE html>
       <div class="empty-state">Henüz kaydedilmiş istek yok.</div>
     </div>
   </div>
+
+  <footer>
+    <div class="disclaimer">
+      <strong>Yasal Uyarı:</strong> Bu yazılım yalnızca kişisel portföy takibi ve teknik veri entegrasyonu amacıyla açık kaynak olarak sunulmuştur; herhangi bir yatırım tavsiyesi niteliği taşımaz.
+    </div>
+    <div>Geliştirici: <strong>Haktan Eren Koçan</strong> • İletişim: <a href="mailto:haktanerenkocan@gmail.com">haktanerenkocan@gmail.com</a></div>
+    <div>Açık Kaynak (MIT): <a href="https://github.com/haktanerenkocan-ai/haktan-finance-api" target="_blank" rel="noopener">GitHub Deposu</a></div>
+  </footer>
 </div>
 
 <script>
   let uptimeSn = 0;
   let aktifGeriSayimSn = 0;
+  let adminRequired = false;
+  const cacheTtlVarsayilan = {{ cache_ttl }};
 
   function piyasaDurumuGuncelle() {
     const trNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Istanbul" }));
-    const gun = trNow.getDay(); // 0 Pazar, 6 Cumartesi
+    const gun = trNow.getDay();
     const saat = trNow.getHours();
     const dot = document.getElementById('piyasaDot');
     const text = document.getElementById('piyasaText');
@@ -589,6 +629,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
       const res = await fetch('/api/sistem_durumu');
       const data = await res.json();
       uptimeSn = data.uptime_sn;
+      adminRequired = Boolean(data.admin_required);
       document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
 
       const ram = data.ram_mb;
@@ -694,8 +735,8 @@ HTML_PANEL = r"""<!DOCTYPE html>
         geriWrap.style.display = 'inline';
       } else {
         kaynakEl.innerHTML = '<span class="badge live">Canlı TEFAS Verisi</span>';
-        aktifGeriSayimSn = 900;
-        document.getElementById('metaGeriSayim').textContent = '15:00';
+        aktifGeriSayimSn = cacheTtlVarsayilan;
+        document.getElementById('metaGeriSayim').textContent = formatDkSn(cacheTtlVarsayilan);
         geriWrap.style.display = 'inline';
       }
 
@@ -730,14 +771,27 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   async function cacheTemizle() {
-    await fetch('/api/cache_temizle', { method: 'POST' });
+    let token = "";
+    if (adminRequired) {
+      token = prompt("Yönetici şifresini (ADMIN_TOKEN) girin:");
+      if (token === null) return;
+    }
+    const res = await fetch('/api/cache_temizle', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+      body: JSON.stringify({ token })
+    });
+    if (!res.ok) {
+      alert("Yetkisiz işlem: Şifre hatalı.");
+      return;
+    }
     aktifGeriSayimSn = 0;
     document.getElementById('metaGeriSayimWrap').style.display = 'none';
     sistemDurumuYukle();
   }
 
   function endpointKopyala() {
-    const raw = document.getElementById('kodInput').value.trim().toUpperCase() || 'GTL,KZL,AFT,AK3';
+    const raw = document.getElementById('kodInput').value.trim().toUpperCase() || '{{ default_funds_str }}';
     const url = `${window.location.origin}/toplu_fiyat?kodlar=${encodeURIComponent(raw)}`;
     navigator.clipboard.writeText(url);
     const btn = document.getElementById('copyBtn');
@@ -758,7 +812,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
 
 @app.route('/')
 def home():
-    return render_template_string(HTML_PANEL)
+    return render_template_string(
+        HTML_PANEL,
+        app_title=APP_TITLE,
+        app_subtitle=APP_SUBTITLE,
+        default_funds=DEFAULT_FUNDS,
+        default_funds_str=",".join(DEFAULT_FUNDS),
+        cache_ttl=CACHE_SURESI,
+        cache_dk=max(1, CACHE_SURESI // 60)
+    )
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
