@@ -23,7 +23,7 @@ def get_pytefas_data(kodlar):
             return fiyatlar, degisimler
 
     bugun = datetime.now()
-    # RAM tasarrufu için son 5 günü ve sadece gerekli 3 sütunu çekiyoruz
+    # RAM tasarrufu için son 5 günü ve sadece temel bilgi sütunlarını çekiyoruz
     baslangic = (bugun - timedelta(days=5)).strftime("%Y-%m-%d")
     bitis = bugun.strftime("%Y-%m-%d")
     
@@ -34,7 +34,7 @@ def get_pytefas_data(kodlar):
         df = tefas_crawler.fetch(
             start=baslangic, 
             end=bitis, 
-            columns=["date", "fund_code", "price"], 
+            columns="info", 
             kind="YAT"
         )
         
