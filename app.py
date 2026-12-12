@@ -1,78 +1,70 @@
 import os
-import gc
 import time
 from flask import Flask, request, jsonify
 from datetime import datetime, timedelta
-from pytefas import Crawler, TefasRateLimitError, TefasAPIError
+from pytefas import Crawler
 
 app = Flask(__name__)
-# Timeout'u 20 sn, kendi iç retry sayısını 2 yaptık ki sunucu kilitlenmesin
-tefas_crawler = Crawler(timeout=20, max_retry=2)
+tefas_crawler = Crawler()
 
-# Dahili RAM Önbelleği (15 dakika = 900 saniye geçerli)
 CACHE = {}
-CACHE_SURESI = 900
+CACHE_SURESI = 600
 
 def get_pytefas_data(kodlar):
     simdi = time.time()
-    cache_anahtari = ",".join(sorted(kodlar))
-    
-    # Son 15 dakikada çekildiyse TEFAS'a gitme, önbellekten 0.001 sn'de dön
-    if cache_anahtari in CACHE:
-        kayit_zamani, fiyatlar, degisimler = CACHE[cache_anahtari]
-        if simdi - kayit_zamani < CACHE_SURESI:
-            return fiyatlar, degisimler
+    anahtar = ",".join(sorted(kodlar))
+    if anahtar in CACHE and (simdi - CACHE[anahtar][0] < CACHE_SURESI):
+        return CACHE[anahtar][1], CACHE[anahtar][2]
 
     bugun = datetime.now()
-    baslangic = (bugun - timedelta(days=5)).strftime("%Y-%m-%d")
+    baslangic = (bugun - timedelta(days=7)).strftime("%Y-%m-%d")
     bitis = bugun.strftime("%Y-%m-%d")
     
-    sonuclar_fiyat = {kod: 0.0 for kod in kodlar}
-    sonuclar_degisim = {kod: 0.0 for kod in kodlar}
+    sonuclar_fiyat = {}
+    sonuclar_degisim = {}
     
-    for kod in kodlar:
-        try:
-            # Dokümandaki doğru parametre: fund_code=kod (RAM dostu, sadece o fonu çeker)
-            df = tefas_crawler.fetch(
-                start=baslangic, 
-                end=bitis, 
-                kind="YAT", 
-                columns="info", 
-                fund_code=kod
-            )
+    try:
+        df = tefas_crawler.fetch(start=baslangic, end=bitis, kind="YAT")
+        
+        if df is not None and not df.empty:
+            df = df.sort_values(by='date', ascending=True)
             
-            if df is not None and not df.empty:
-                df = df.sort_values(by='date', ascending=True)
-                son_fiyat = float(df.iloc[-1]['price'])
-                sonuclar_fiyat[kod] = son_fiyat
+            for kod in kodlar:
+                fon_df = df[df['fund_code'] == kod]
+                if not fon_df.empty:
+                    son_fiyat = float(fon_df.iloc[-1]['price'])
+                    sonuclar_fiyat[kod] = son_fiyat
+                    
+                    if len(fon_df) >= 2:
+                        onceki_fiyat = float(fon_df.iloc[-2]['price'])
+                        if onceki_fiyat > 0:
+                            sonuclar_degisim[kod] = (son_fiyat - onceki_fiyat) / onceki_fiyat
+                        else:
+                            sonuclar_degisim[kod] = 0.0
+                    else:
+                        sonuclar_degisim[kod] = 0.0
+                else:
+                    sonuclar_fiyat[kod] = 0.0
+                    sonuclar_degisim[kod] = 0.0
+        else:
+            for kod in kodlar:
+                sonuclar_fiyat[kod] = 0.0
+                sonuclar_degisim[kod] = 0.0
                 
-                if len(df) >= 2:
-                    onceki_fiyat = float(df.iloc[-2]['price'])
-                    sonuclar_degisim[kod] = (son_fiyat - onceki_fiyat) / onceki_fiyat if onceki_fiyat > 0 else 0.0
-                
-                del df
-                gc.collect()
-                
-            # TEFAS dakikada 6 istek sınırına (10 sn/istek) takılmamak için kısa bekleme
-            time.sleep(1.5)
-            
-        except TefasRateLimitError:
-            print(f"TEFAS Rate Limit aşıldı ({kod}), bekleniyor...")
-            time.sleep(5)
-        except TefasAPIError as e:
-            print(f"TEFAS API Hatası ({kod}): {str(e)}")
-        except Exception as e:
-            print(f"Genel Hata ({kod}): {str(e)}")
+    except Exception as e:
+        print(f"pytefas Hatası: {str(e)}")
+        for kod in kodlar:
+            sonuclar_fiyat[kod] = 0.0
+            sonuclar_degisim[kod] = 0.0
 
-    # En az bir fonun fiyatı 0'dan büyük geldiyse önbelleğe al
     if any(v > 0 for v in sonuclar_fiyat.values()):
-        CACHE[cache_anahtari] = (simdi, sonuclar_fiyat, sonuclar_degisim)
+        CACHE[anahtar] = (simdi, sonuclar_fiyat, sonuclar_degisim)
             
     return sonuclar_fiyat, sonuclar_degisim
 
 @app.route('/')
 def home():
-    return "Karargah V5.4 (fund_code + RateLimit Korumalı) Çevrimiçi!"
+    return "Karargah V5.1 (Orijinal + Cache) Çevrimiçi!"
 
 @app.route('/toplu_fiyat')
 def get_toplu_fiyat():
