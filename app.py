@@ -251,12 +251,10 @@ def api_panel_test():
 @app.route('/api/sistem_durumu')
 def api_sistem_durumu():
     simdi = time.time()
-    # Süresi dolmuş cache kayıtlarını temizle
     aktif_cache = {k: v for k, v in FUND_CACHE.items() if simdi - v["ts"] < CACHE_SURESI}
     FUND_CACHE.clear()
     FUND_CACHE.update(aktif_cache)
 
-    # Eğer TEFAS hiç kontrol edilmediyse veya son kontrol 2 dk eskiyse ufak bir kontrol yap
     if TEFAS_DURUM["aktif"] is None:
         get_pytefas_data(["AFT"], force_refresh=False)
 
@@ -268,6 +266,7 @@ def api_sistem_durumu():
         "uptime_sn": int(simdi - BASLANGIC_ZAMANI),
         "ram_mb": get_ram_mb(),
         "cache_adet": len(FUND_CACHE),
+        "cache_kodlar": list(FUND_CACHE.keys()),
         "cache_kalan_sn": en_yakin_bitis,
         "tefas_durum": TEFAS_DURUM,
         "loglar": list(ISLEM_LOGLARI),
@@ -283,19 +282,18 @@ def api_cache_temizle():
     return jsonify({"ok": True, "silinen": adet})
 
 # ============================================================
-# ANA SAYFA (KARARGAH KONTROL PANELİ ARAYÜZÜ)
+# ANA SAYFA (HEK PYS FİNANS API MERKEZİ ARAYÜZÜ)
 # ============================================================
 HTML_PANEL = r"""<!DOCTYPE html>
 <html lang="tr">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Karargah PYS // Finans API Kontrol Merkezi</title>
+<title>HEK PYS // Finans API Merkezi</title>
 <style>
   :root {
     --bg: #090d16;
     --card: #111827;
-    --card-hover: #161f33;
     --border: #1f2937;
     --text: #f3f4f6;
     --muted: #9ca3af;
@@ -319,14 +317,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
   .container { max-width: 1080px; margin: 0 auto; }
   header {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-    gap: 16px; margin-bottom: 24px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+    gap: 16px; margin-bottom: 20px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
   }
   .brand h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: 0.4px; display: flex; align-items: center; gap: 10px; }
   .brand span.ver { font-size: 0.75rem; background: var(--emerald-bg); color: var(--emerald); padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(16,185,129,0.3); }
   .brand p { color: var(--muted); font-size: 0.85rem; margin-top: 3px; }
+  .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .status-pill {
     display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px;
-    border-radius: 999px; font-size: 0.85rem; font-weight: 600; border: 1px solid var(--border);
+    border-radius: 999px; font-size: 0.83rem; font-weight: 600; border: 1px solid var(--border);
     background: var(--card);
   }
   .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
@@ -335,15 +334,17 @@ HTML_PANEL = r"""<!DOCTYPE html>
   .dot.wait { background: var(--amber); animation: pulse 1.2s infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
 
-  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 22px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 20px; }
   .stat-card {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
   }
-  .stat-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
-  .stat-val { font-size: 1.25rem; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .stat-label { font-size: 0.76rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat-val { font-size: 1.22rem; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
   .stat-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
   .ram-bar { height: 5px; background: #1f2937; border-radius: 4px; overflow: hidden; margin-top: 8px; }
   .ram-fill { height: 100%; background: var(--emerald); width: 12%; transition: width 0.4s; }
+  .cache-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .cache-tag { font-size: 0.7rem; background: var(--amber-bg); color: var(--amber); padding: 2px 6px; border-radius: 4px; font-weight: 600; }
 
   .panel {
     background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px;
@@ -374,7 +375,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
   input[type="text"]:focus { border-color: var(--emerald); }
 
   .meta-strip {
-    display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 0.8rem;
+    display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 0.8rem;
     color: var(--muted); background: #0b101d; padding: 10px 14px; border-radius: 8px;
     border: 1px solid var(--border); margin-bottom: 14px;
   }
@@ -383,8 +384,14 @@ HTML_PANEL = r"""<!DOCTYPE html>
   .badge.live { background: var(--emerald-bg); color: var(--emerald); }
   .badge.err { background: var(--red-bg); color: var(--red); }
 
+  .endpoint-bar {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+    background: #0b101d; border: 1px solid var(--border); border-radius: 8px; padding: 10px 14px;
+    margin-top: 14px; font-size: 0.78rem; color: var(--muted);
+  }
+  .toggle-label { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8rem; color: var(--muted); cursor: pointer; }
   table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
-  th { text-align: left; color: var(--muted); font-weight: 600; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 0.78rem; text-transform: uppercase; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 0.76rem; text-transform: uppercase; }
   td { padding: 11px 12px; border-bottom: 1px solid rgba(31,41,55,0.6); font-variant-numeric: tabular-nums; }
   tr:last-child td { border-bottom: none; }
   .pos { color: var(--emerald); font-weight: 600; }
@@ -397,12 +404,18 @@ HTML_PANEL = r"""<!DOCTYPE html>
 <div class="container">
   <header>
     <div class="brand">
-      <h1>KARARGAH PYS // API KONTROL MERKEZİ <span class="ver">v5.5</span></h1>
+      <h1>HEK PYS // FİNANS API MERKEZİ <span class="ver">v5.6</span></h1>
       <p>HEK Portföy Yönetim Sistemi • TEFAS Veri Köprüsü & Önbellek İzleyici</p>
     </div>
-    <div class="status-pill" id="tefasPill">
-      <span class="dot wait" id="tefasDot"></span>
-      <span id="tefasText">TEFAS Durumu Kontrol Ediliyor...</span>
+    <div class="header-right">
+      <div class="status-pill" id="piyasaPill">
+        <span class="dot wait" id="piyasaDot"></span>
+        <span id="piyasaText">Piyasa Saati...</span>
+      </div>
+      <div class="status-pill" id="tefasPill">
+        <span class="dot wait" id="tefasDot"></span>
+        <span id="tefasText">TEFAS Kontrol Ediliyor...</span>
+      </div>
     </div>
   </header>
 
@@ -421,6 +434,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
       <div class="stat-label">Önbellek (Cache) Havuzu</div>
       <div class="stat-val mono" id="cacheVal">0 Fon</div>
       <div class="stat-sub" id="cacheSub">TTL: 15 Dakika</div>
+      <div class="cache-tags" id="cacheTags"></div>
     </div>
     <div class="stat-card">
       <div class="stat-label">Son TEFAS Kontrolü</div>
@@ -436,21 +450,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
     </div>
 
     <div class="quick-btns">
-      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3,GUH,PHE,PRY,TP2,THF')">Tüm Portföy (9 Fon)</button>
-      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3')">Ana Sepet (GTL,KZL,AFT,AK3)</button>
-      <button onclick="hizliTest('AFT')">AFT</button>
-      <button onclick="hizliTest('GUH')">GUH</button>
-      <button onclick="hizliTest('KZL')">KZL</button>
+      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3')">Aktif Sepet (GTL, KZL, AFT, AK3)</button>
       <button onclick="hizliTest('GTL')">GTL</button>
+      <button onclick="hizliTest('KZL')">KZL</button>
+      <button onclick="hizliTest('AFT')">AFT</button>
       <button onclick="hizliTest('AK3')">AK3</button>
-      <button onclick="hizliTest('PHE')">PHE</button>
-      <button onclick="hizliTest('PRY')">PRY</button>
-      <button onclick="hizliTest('TP2')">TP2</button>
-      <button onclick="hizliTest('THF')">THF</button>
     </div>
 
     <div class="search-row">
-      <input type="text" id="kodInput" placeholder="Fon kodlarını yazın (Örn: AFT, GUH, KZL)" value="GTL,KZL,AFT,AK3">
+      <input type="text" id="kodInput" placeholder="Fon kodlarını yazın (Örn: GTL, KZL, AFT, AK3)" value="GTL,KZL,AFT,AK3">
       <button class="primary" onclick="fonSorgula(false)">Fiyatları Getir</button>
       <button onclick="fonSorgula(true)">Zorla Canlı Çek</button>
     </div>
@@ -459,19 +467,30 @@ HTML_PANEL = r"""<!DOCTYPE html>
       <span>Kaynak: <span id="metaKaynak"></span></span>
       <span>Son Çekim: <strong class="mono" id="metaZaman">-</strong></span>
       <span>Bülten Tarihi: <strong class="mono" id="metaBulten">-</strong></span>
-      <span>Yanıt Süresi: <strong class="mono" id="metaSure">-</strong></span>
+      <span>Yanıt: <strong class="mono" id="metaSure">-</strong></span>
+      <span>Sepet Ort. Değişim: <strong class="mono" id="metaOrt">-</strong></span>
       <span id="metaGeriSayimWrap" style="display:none;">Cache Kalan: <strong class="mono" style="color:var(--amber);" id="metaGeriSayim">-</strong></span>
     </div>
 
     <div id="sonucAlani">
-      <div class="empty-state">Yukarıdaki hazır portföy butonlarından birine tıklayarak veya fon kodu yazarak anlık test yapabilirsiniz.</div>
+      <div class="empty-state">Yukarıdaki hazır sepet butonuna tıklayarak veya fon kodu yazarak anlık test yapabilirsiniz.</div>
+    </div>
+
+    <div class="endpoint-bar">
+      <span>Google Sheets Bağlantısı: <strong style="color:var(--emerald);">Aktif (/toplu_fiyat & /toplu_degisim)</strong></span>
+      <button onclick="endpointKopyala()" id="copyBtn">Test JSON Linkini Kopyala</button>
     </div>
   </div>
 
   <div class="panel">
     <div class="panel-header">
       <div class="panel-title">Son API İstek Geçmişi (Canlı Log)</div>
-      <button onclick="sistemDurumuYukle()">Logları Yenile</button>
+      <div style="display:flex; align-items:center; gap:12px;">
+        <label class="toggle-label">
+          <input type="checkbox" id="autoLogCheck" checked> 30 sn Otomatik İzle
+        </label>
+        <button onclick="sistemDurumuYukle()">Logları Yenile</button>
+      </div>
     </div>
     <div id="logAlani">
       <div class="empty-state">Henüz kaydedilmiş istek yok.</div>
@@ -482,6 +501,28 @@ HTML_PANEL = r"""<!DOCTYPE html>
 <script>
   let uptimeSn = 0;
   let aktifGeriSayimSn = 0;
+
+  function piyasaDurumuGuncelle() {
+    const trNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Istanbul" }));
+    const gun = trNow.getDay(); // 0 Pazar, 6 Cumartesi
+    const saat = trNow.getHours();
+    const dot = document.getElementById('piyasaDot');
+    const text = document.getElementById('piyasaText');
+
+    if (gun === 0 || gun === 6) {
+      dot.className = 'dot err';
+      text.textContent = 'Hafta Sonu (Piyasa Kapalı)';
+      text.style.color = '#9ca3af';
+    } else if (saat >= 9 && saat < 18) {
+      dot.className = 'dot ok';
+      text.textContent = 'TEFAS İşlem Saatleri (Açık)';
+      text.style.color = '#10b981';
+    } else {
+      dot.className = 'dot wait';
+      text.textContent = 'Seans Dışı (Son Bülten Geçerli)';
+      text.style.color = '#f59e0b';
+    }
+  }
 
   function formatSure(sn) {
     const gun = Math.floor(sn / 86400);
@@ -512,6 +553,13 @@ HTML_PANEL = r"""<!DOCTYPE html>
       document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn);
     }
   }, 1000);
+
+  setInterval(() => {
+    piyasaDurumuGuncelle();
+    if (document.getElementById('autoLogCheck').checked) {
+      sistemDurumuYukle();
+    }
+  }, 30000);
 
   function tefasRozetGuncelle(durum) {
     const dot = document.getElementById('tefasDot');
@@ -554,6 +602,10 @@ HTML_PANEL = r"""<!DOCTYPE html>
       document.getElementById('cacheSub').textContent = data.cache_adet > 0
         ? `En yakın yenileme: ${formatDkSn(data.cache_kalan_sn)}`
         : 'Önbellek şu an boş';
+
+      const tagsEl = document.getElementById('cacheTags');
+      tagsEl.innerHTML = (data.cache_kodlar || [])
+        .map(k => `<span class="cache-tag mono">${escapeHtml(k)}</span>`).join('');
 
       tefasRozetGuncelle(data.tefas_durum);
       loglariCiz(data.loglar);
@@ -612,6 +664,14 @@ HTML_PANEL = r"""<!DOCTYPE html>
       const ilk = data.sonuclar[kodlar[0]];
       const hepsiCache = kodlar.every(k => data.sonuclar[k].kaynak === 'CACHE');
       const herhangiHata = kodlar.some(k => data.sonuclar[k].kaynak === 'HATA');
+
+      const gecerliDegisimler = kodlar.filter(k => data.sonuclar[k].fiyat > 0).map(k => data.sonuclar[k].degisim);
+      const ortDeg = gecerliDegisimler.length > 0
+        ? (gecerliDegisimler.reduce((a, b) => a + b, 0) / gecerliDegisimler.length) * 100
+        : 0;
+      const ortEl = document.getElementById('metaOrt');
+      ortEl.textContent = `${ortDeg > 0 ? '+' : ''}%${ortDeg.toFixed(2)}`;
+      ortEl.style.color = ortDeg > 0 ? '#10b981' : (ortDeg < 0 ? '#ef4444' : '#f3f4f6');
 
       const metaStrip = document.getElementById('metaStrip');
       metaStrip.style.display = 'flex';
@@ -676,10 +736,20 @@ HTML_PANEL = r"""<!DOCTYPE html>
     sistemDurumuYukle();
   }
 
+  function endpointKopyala() {
+    const raw = document.getElementById('kodInput').value.trim().toUpperCase() || 'GTL,KZL,AFT,AK3';
+    const url = `${window.location.origin}/toplu_fiyat?kodlar=${encodeURIComponent(raw)}`;
+    navigator.clipboard.writeText(url);
+    const btn = document.getElementById('copyBtn');
+    btn.textContent = 'Kopyalandı!';
+    setTimeout(() => { btn.textContent = 'Test JSON Linkini Kopyala'; }, 2000);
+  }
+
   document.getElementById('kodInput').addEventListener('keydown', e => {
     if (e.key === 'Enter') fonSorgula(false);
   });
 
+  piyasaDurumuGuncelle();
   sistemDurumuYukle();
 </script>
 </body>
