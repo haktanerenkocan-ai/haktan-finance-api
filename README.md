@@ -44,14 +44,24 @@ flowchart LR
 1. Sayfanın başındaki mor **Deploy to Render** butonuna tıklayın ve ücretsiz Render hesabınızla giriş yapın.
 2. Servisinize bir isim verip kurulumu başlatın. Kurulum tamamlandığında size özel sunucu adresinizi (örneğin `https://tefas-koprum.onrender.com`) kopyalayın.
 
-### Adım 2: Google E-Tablonuza Kodu Ekleyin
+### Adım 2: Google E-Tablonuza Kodu Ekleyin ve Özelleştirin
 1. Google E-Tablonuzu açın ve üst menüden **Uzantılar > Apps Komut Dosyası (Apps Script)** yolunu izleyin.
 2. Açılan editördeki mevcut kodları silin ve bu depodaki [`apps_script.js`](apps_script.js) dosyasının içeriğini yapıştırın.
-3. Kodun en üstündeki `API_URL` satırına kendi Render adresinizi yazıp (**Kaydet** / `Ctrl+S`) kaydedin:
+3. Kodun en üstündeki `CONFIG` bölümünden kendi sunucu adresinizi yazın; isterseniz üst menü adını (`MENU_NAME`) ve yenileme hücresini (`REFRESH_CELL`) de kendi tablonuza göre değiştirin:
    ```javascript
-   API_URL: "[https://tefas-koprum.onrender.com/](https://tefas-koprum.onrender.com/)",
+   var CONFIG = {
+     API_URL: "[https://tefas-koprum.onrender.com/](https://tefas-koprum.onrender.com/)",
+     MENU_NAME: "📊 TEFAS Köprüsü", // İstediğiniz menü adını yazabilirsiniz (Örn: "Portföy Takip")
+     REFRESH_CELL: "Y1",            // Yenileme için kullanılacak boş hücre (Örn: "Y1", "Z1")
+     // ...
+   };
    ```
-4. **Google E-Tablonuzun sayfasını yenileyin (`F5`).** Sayfa yüklendikten birkaç saniye sonra üst menü çubuğunda **`📊 TEFAS Köprüsü`** adlı yeni bir menü otomatik olarak belirecektir.
+4. Kodu kaydedin (`Ctrl+S`) ve **Google E-Tablonuzun sayfasını yenileyin (`F5`).**
+5. Sayfa yüklendikten birkaç saniye sonra üst menü çubuğunda seçtiğiniz isimle (**`📊 TEFAS Köprüsü`**) yeni bir menü oluşacaktır. Bu menünün altında iki komut yer alır:
+   * **`🔄 Fiyatları Yenile`:** Tablodaki tüm fon fiyatlarını ve değişim oranlarını anında günceller.
+   * **`⚡ Sunucuyu Uyandır`:** Sunucunuzun o an aktif olup olmadığını kontrol eder ve sağ alt köşede durum bildirimi gösterir.
+
+> **Not:** Menüdeki butonlara ilk kez tıkladığınızda Google güvenlik gereği *"Yetkilendirme Gerekli"* uyarısı gösterir. **Devam Et > Gelişmiş > Projeye Git (güvenli değil)** adımlarını izleyerek kendi hesabınıza izin vermeniz yeterlidir.
 
 ### Adım 3: Tablonuzda Formülü Kullanın
 Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk hücreye aşağıdaki formülü girin:
@@ -64,10 +74,10 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
 | **4** | `KZL` | `2200` | *(Otomatik dolar)* | *(Otomatik dolar)* | `=B4*C4` |
 | **5** | `GTL` | `5000` | *(Otomatik dolar)* | *(Otomatik dolar)* | `=B5*C5` |
 
-* **Formül Parametreleri Nasıl Çalışır?**
+* **Formül Parametreleri:**
   * `A2:A5`: Fon kodlarınızın bulunduğu hücre aralığıdır. Alt satırlara tekrar formül yazmanıza gerek yoktur; tek formül tüm aralığı otomatik doldurur.
   * `"fiyat"` / `"degisim"`: Birim fiyat için `"fiyat"`, günlük yüzdesel değişim için `"degisim"` yazılır.
-  * `$Y$1`: Tablonuzdaki **boş bir tetikleyici hücresidir** (isterseniz kod içinden `Z1` veya başka boş bir hücre olarak da değiştirebilirsiniz). Üst menüdeki **`📊 TEFAS Köprüsü > 🔄 Fiyatları Yenile`** seçeneğine tıkladığınızda (Apps Script ilk seferde sizden onay izni isteyecektir), sistem `$Y$1` hücresine o anki saati yazar ve tablodaki tüm fiyatları tazeler.
+  * `$Y$1`: `CONFIG.REFRESH_CELL` ayarında belirttiğiniz boş tetikleyici hücresidir.
 
 ---
 
@@ -75,11 +85,11 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
 
 Sistemin kesintisiz ve hatasız çalışması için şu ayarları yapmanız önerilir:
 
-1. **10 Dakikalık Keep-Alive Tetikleyicisi (`apiUyandir`) — Şiddetle Önerilir:**
-   Render'ın ücretsiz sunucuları 15 dakika boyunca istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir.
+1. **10 Dakikalık Otomatik Uyandırma Tetikleyicisi (`apiUyandir`) — Şiddetle Önerilir:**
+   Üst menüdeki `⚡ Sunucuyu Uyandır` butonu anlık kontrol içindir. Render'ın ücretsiz sunucuları 15 dakika istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir. Bunu önlemek için `apiUyandir` komutunu arka planda otomatik çalışacak şekilde kurun:
    * **Nasıl yapılır?** Apps Script ekranında sol menüden **Tetikleyiciler (Saat ikonu) > Tetikleyici Ekle** yolunu izleyin; fonksiyon olarak **`apiUyandir`**, etkinlik kaynağı olarak **Zamana dayalı**, tür olarak **Dakika sayacı** ve aralık olarak **Her 10 dakikada bir** seçip kaydedin. *(Kod gece 02:00–08:00 arası otomatik uyku tasarrufu yapar).*
-2. **Otomatik Fiyat Güncelleme Tetikleyicisi (`otomatikYenile`) — İsteğe Bağlı:**
-   Fiyatların siz butona basmadan gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz.
+2. **Saatlik Otomatik Fiyat Güncelleme (`otomatikYenile`) — İsteğe Bağlı:**
+   Fiyatların siz menüden butona basmadan gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz.
 3. **Tek Formülle Toplu Sorgulama Yapın:**
    Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A10; ...)`) verin. Bu sayede 10 fon için 10 ayrı istek yerine **tek bir istek** atılır; hem TEFAS'ın dakikada 6 istek sınırına takılmazsınız hem de sunucu RAM'i minimumda kalır.
 4. **Panel Güvenliği (`ADMIN_TOKEN`):**
@@ -105,7 +115,7 @@ fiyatlar = requests.get(url, params={"kodlar": "AFT,GUH,KZL,GTL"}).json()
 print("AFT Güncel Fiyat:", fiyatlar.get("AFT"))
 ```
 
-**JavaScript (Fetch):**
+**JavaScript (Fetch API):**
 ```javascript
 fetch("[https://tefas-koprum.onrender.com/toplu_degisim?kodlar=AFT,KZL](https://tefas-koprum.onrender.com/toplu_degisim?kodlar=AFT,KZL)")
   .then(res => res.json())
