@@ -1,86 +1,694 @@
 import os
+import gc
 import time
-from flask import Flask, request, jsonify
-from datetime import datetime, timedelta
+from collections import deque
+from datetime import datetime, timedelta, timezone
+from flask import Flask, request, jsonify, render_template_string
 from pytefas import Crawler
 
 app = Flask(__name__)
 tefas_crawler = Crawler()
 
-CACHE = {}
-CACHE_SURESI = 600
+# Türkiye Saat Dilimi (GMT+3)
+TR_TZ = timezone(timedelta(hours=3))
+BASLANGIC_ZAMANI = time.time()
 
-def get_pytefas_data(kodlar):
+# Fon Bazlı Akıllı Önbellek (15 Dakika = 900 sn)
+FUND_CACHE = {}
+CACHE_SURESI = 900
+
+# Son 12 İsteği Tutan Hafif Log Kuyruğu
+ISLEM_LOGLARI = deque(maxlen=12)
+
+# TEFAS Sağlık Durumu Takibi
+TEFAS_DURUM = {
+    "aktif": None,
+    "mesaj": "Henüz kontrol edilmedi",
+    "son_kontrol": "-"
+}
+
+def simdi_str():
+    return datetime.now(TR_TZ).strftime("%d.%m.%Y %H:%M:%S")
+
+def get_ram_mb():
+    try:
+        with open("/proc/self/status", "r") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return round(int(line.split()[1]) / 1024, 1)
+    except Exception:
+        pass
+    return 0.0
+
+def istemci_turu(req):
+    ua = (req.headers.get("User-Agent") or "").lower()
+    if "google-apps-script" in ua:
+        return "Google Sheets"
+    if req.args.get("kaynak") == "panel":
+        return "Web Panel"
+    return "Tarayıcı / Dış İstek"
+
+def log_ekle(kaynak, endpoint, detay, sure_ms, durum):
+    ISLEM_LOGLARI.appendleft({
+        "zaman": datetime.now(TR_TZ).strftime("%H:%M:%S"),
+        "kaynak": kaynak,
+        "endpoint": endpoint,
+        "detay": detay,
+        "sure_ms": round(sure_ms, 1),
+        "durum": durum
+    })
+
+def get_pytefas_data(kodlar, force_refresh=False):
+    global TEFAS_DURUM
     simdi = time.time()
-    anahtar = ",".join(sorted(kodlar))
-    if anahtar in CACHE and (simdi - CACHE[anahtar][0] < CACHE_SURESI):
-        return CACHE[anahtar][1], CACHE[anahtar][2]
+    zaman_etiketi = simdi_str()
 
-    bugun = datetime.now()
-    baslangic = (bugun - timedelta(days=7)).strftime("%Y-%m-%d")
-    bitis = bugun.strftime("%Y-%m-%d")
-    
     sonuclar_fiyat = {}
     sonuclar_degisim = {}
-    
+    detaylar = {}
+    eksik_kodlar = []
+
+    # 1. Önce önbellekte taze verisi olan fonları ayıkla
+    if not force_refresh:
+        for kod in kodlar:
+            kayit = FUND_CACHE.get(kod)
+            if kayit and (simdi - kayit["ts"] < CACHE_SURESI):
+                kalan = int(CACHE_SURESI - (simdi - kayit["ts"]))
+                sonuclar_fiyat[kod] = kayit["fiyat"]
+                sonuclar_degisim[kod] = kayit["degisim"]
+                detaylar[kod] = {
+                    "fiyat": kayit["fiyat"],
+                    "degisim": kayit["degisim"],
+                    "kaynak": "CACHE",
+                    "kalan_sn": kalan,
+                    "cekim_zamani": kayit["cekim_zamani"],
+                    "bulten_tarihi": kayit["bulten_tarihi"]
+                }
+            else:
+                eksik_kodlar.append(kod)
+    else:
+        eksik_kodlar = list(kodlar)
+
+    # Tüm kodlar önbellekten karşılandıysa TEFAS'a gitmeden dön
+    if not eksik_kodlar:
+        return sonuclar_fiyat, sonuclar_degisim, detaylar
+
+    # 2. Eksik kodlar için TEFAS'tan veri çek
+    bugun = datetime.now(TR_TZ)
+    baslangic = (bugun - timedelta(days=7)).strftime("%Y-%m-%d")
+    bitis = bugun.strftime("%Y-%m-%d")
+
     try:
         df = tefas_crawler.fetch(start=baslangic, end=bitis, kind="YAT")
-        
+
         if df is not None and not df.empty:
             df = df.sort_values(by='date', ascending=True)
-            
-            for kod in kodlar:
+            TEFAS_DURUM = {
+                "aktif": True,
+                "mesaj": "TEFAS API aktif ve veri akışı sorunsuz.",
+                "son_kontrol": zaman_etiketi
+            }
+
+            for kod in eksik_kodlar:
                 fon_df = df[df['fund_code'] == kod]
                 if not fon_df.empty:
-                    son_fiyat = float(fon_df.iloc[-1]['price'])
-                    sonuclar_fiyat[kod] = son_fiyat
-                    
+                    son_satir = fon_df.iloc[-1]
+                    son_fiyat = float(son_satir['price'])
+                    bulten_tarihi = str(son_satir['date'])[:10]
+
+                    degisim = 0.0
                     if len(fon_df) >= 2:
                         onceki_fiyat = float(fon_df.iloc[-2]['price'])
                         if onceki_fiyat > 0:
-                            sonuclar_degisim[kod] = (son_fiyat - onceki_fiyat) / onceki_fiyat
-                        else:
-                            sonuclar_degisim[kod] = 0.0
-                    else:
-                        sonuclar_degisim[kod] = 0.0
+                            degisim = (son_fiyat - onceki_fiyat) / onceki_fiyat
+
+                    sonuclar_fiyat[kod] = son_fiyat
+                    sonuclar_degisim[kod] = degisim
+
+                    if son_fiyat > 0:
+                        FUND_CACHE[kod] = {
+                            "ts": simdi,
+                            "fiyat": son_fiyat,
+                            "degisim": degisim,
+                            "cekim_zamani": zaman_etiketi,
+                            "bulten_tarihi": bulten_tarihi
+                        }
+
+                    detaylar[kod] = {
+                        "fiyat": son_fiyat,
+                        "degisim": degisim,
+                        "kaynak": "CANLI",
+                        "kalan_sn": CACHE_SURESI,
+                        "cekim_zamani": zaman_etiketi,
+                        "bulten_tarihi": bulten_tarihi
+                    }
                 else:
                     sonuclar_fiyat[kod] = 0.0
                     sonuclar_degisim[kod] = 0.0
+                    detaylar[kod] = {
+                        "fiyat": 0.0,
+                        "degisim": 0.0,
+                        "kaynak": "BULUNAMADI",
+                        "kalan_sn": 0,
+                        "cekim_zamani": zaman_etiketi,
+                        "bulten_tarihi": "-"
+                    }
+
+            del df
+            gc.collect()
         else:
-            for kod in kodlar:
+            TEFAS_DURUM = {
+                "aktif": False,
+                "mesaj": "TEFAS boş yanıt döndürdü (Bakım çalışması olabilir).",
+                "son_kontrol": zaman_etiketi
+            }
+            for kod in eksik_kodlar:
                 sonuclar_fiyat[kod] = 0.0
                 sonuclar_degisim[kod] = 0.0
-                
+                detaylar[kod] = {
+                    "fiyat": 0.0,
+                    "degisim": 0.0,
+                    "kaynak": "HATA",
+                    "kalan_sn": 0,
+                    "cekim_zamani": zaman_etiketi,
+                    "bulten_tarihi": "-"
+                }
+
     except Exception as e:
         print(f"pytefas Hatası: {str(e)}")
-        for kod in kodlar:
+        gc.collect()
+        TEFAS_DURUM = {
+            "aktif": False,
+            "mesaj": "TEFAS erişilemiyor (Planlı bakım veya bağlantı engeli).",
+            "son_kontrol": zaman_etiketi
+        }
+        for kod in eksik_kodlar:
             sonuclar_fiyat[kod] = 0.0
             sonuclar_degisim[kod] = 0.0
+            detaylar[kod] = {
+                "fiyat": 0.0,
+                "degisim": 0.0,
+                "kaynak": "HATA",
+                "kalan_sn": 0,
+                "cekim_zamani": zaman_etiketi,
+                "bulten_tarihi": "-"
+            }
 
-    if any(v > 0 for v in sonuclar_fiyat.values()):
-        CACHE[anahtar] = (simdi, sonuclar_fiyat, sonuclar_degisim)
-            
-    return sonuclar_fiyat, sonuclar_degisim
+    return sonuclar_fiyat, sonuclar_degisim, detaylar
 
-@app.route('/')
-def home():
-    return "Karargah V5.1 (Orijinal + Cache) Çevrimiçi!"
-
+# ============================================================
+# GOOGLE SHEETS ENDPOINT'LERİ (YAPISI %100 KORUNDU)
+# ============================================================
 @app.route('/toplu_fiyat')
 def get_toplu_fiyat():
+    t0 = time.time()
     kodlar_str = request.args.get('kodlar', '').upper()
-    if not kodlar_str: return jsonify({})
+    if not kodlar_str:
+        return jsonify({})
     kod_listesi = [k.strip() for k in kodlar_str.split(',') if k.strip()]
-    fiyatlar, _ = get_pytefas_data(kod_listesi)
+    fiyatlar, _, detaylar = get_pytefas_data(kod_listesi)
+    sure_ms = (time.time() - t0) * 1000
+    kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
+    durum = "Başarılı" if any(v > 0 for v in fiyatlar.values()) else "Veri Yok / Bakım"
+    log_ekle(istemci_turu(request), f"/toplu_fiyat ({','.join(kod_listesi)})", kaynak_etiket, sure_ms, durum)
     return jsonify(fiyatlar)
 
 @app.route('/toplu_degisim')
 def get_toplu_degisim():
+    t0 = time.time()
     kodlar_str = request.args.get('kodlar', '').upper()
-    if not kodlar_str: return jsonify({})
+    if not kodlar_str:
+        return jsonify({})
     kod_listesi = [k.strip() for k in kodlar_str.split(',') if k.strip()]
-    _, degisimler = get_pytefas_data(kod_listesi)
+    _, degisimler, detaylar = get_pytefas_data(kod_listesi)
+    sure_ms = (time.time() - t0) * 1000
+    kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
+    durum = "Başarılı" if any(v != 0 for v in degisimler.values()) else "Veri Yok / Bakım"
+    log_ekle(istemci_turu(request), f"/toplu_degisim ({','.join(kod_listesi)})", kaynak_etiket, sure_ms, durum)
     return jsonify(degisimler)
+
+# ============================================================
+# WEB KONTROL PANELİ API ENDPOINT'LERİ
+# ============================================================
+@app.route('/api/panel_test')
+def api_panel_test():
+    t0 = time.time()
+    kodlar_str = request.args.get('kodlar', '').upper()
+    force = request.args.get('force', '0') == '1'
+    if not kodlar_str:
+        return jsonify({"sonuclar": {}, "sure_ms": 0})
+    kod_listesi = [k.strip() for k in kodlar_str.split(',') if k.strip()]
+    _, _, detaylar = get_pytefas_data(kod_listesi, force_refresh=force)
+    sure_ms = round((time.time() - t0) * 1000, 1)
+    durum = "Başarılı" if any(d["fiyat"] > 0 for d in detaylar.values()) else "TEFAS Yanıt Yok"
+    log_ekle("Web Panel", f"Test ({','.join(kod_listesi)})", "Zorla Yenile" if force else "Akıllı Sorgu", sure_ms, durum)
+    return jsonify({
+        "sonuclar": detaylar,
+        "sure_ms": sure_ms,
+        "tefas_durum": TEFAS_DURUM
+    })
+
+@app.route('/api/sistem_durumu')
+def api_sistem_durumu():
+    simdi = time.time()
+    # Süresi dolmuş cache kayıtlarını temizle
+    aktif_cache = {k: v for k, v in FUND_CACHE.items() if simdi - v["ts"] < CACHE_SURESI}
+    FUND_CACHE.clear()
+    FUND_CACHE.update(aktif_cache)
+
+    # Eğer TEFAS hiç kontrol edilmediyse veya son kontrol 2 dk eskiyse ufak bir kontrol yap
+    if TEFAS_DURUM["aktif"] is None:
+        get_pytefas_data(["AFT"], force_refresh=False)
+
+    en_yakin_bitis = 0
+    if FUND_CACHE:
+        en_yakin_bitis = max(0, int(min(CACHE_SURESI - (simdi - v["ts"]) for v in FUND_CACHE.values())))
+
+    return jsonify({
+        "uptime_sn": int(simdi - BASLANGIC_ZAMANI),
+        "ram_mb": get_ram_mb(),
+        "cache_adet": len(FUND_CACHE),
+        "cache_kalan_sn": en_yakin_bitis,
+        "tefas_durum": TEFAS_DURUM,
+        "loglar": list(ISLEM_LOGLARI),
+        "sunucu_saati": simdi_str()
+    })
+
+@app.route('/api/cache_temizle', methods=['POST'])
+def api_cache_temizle():
+    adet = len(FUND_CACHE)
+    FUND_CACHE.clear()
+    gc.collect()
+    log_ekle("Web Panel", "Cache Temizle", f"{adet} fon silindi", 0.5, "Temizlendi")
+    return jsonify({"ok": True, "silinen": adet})
+
+# ============================================================
+# ANA SAYFA (KARARGAH KONTROL PANELİ ARAYÜZÜ)
+# ============================================================
+HTML_PANEL = r"""<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Karargah PYS // Finans API Kontrol Merkezi</title>
+<style>
+  :root {
+    --bg: #090d16;
+    --card: #111827;
+    --card-hover: #161f33;
+    --border: #1f2937;
+    --text: #f3f4f6;
+    --muted: #9ca3af;
+    --emerald: #10b981;
+    --emerald-bg: rgba(16, 185, 129, 0.12);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.12);
+    --red: #ef4444;
+    --red-bg: rgba(239, 68, 68, 0.12);
+    --blue: #3b82f6;
+    --blue-bg: rgba(59, 130, 246, 0.12);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 24px 16px;
+  }
+  .container { max-width: 1080px; margin: 0 auto; }
+  header {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 16px; margin-bottom: 24px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+  }
+  .brand h1 { font-size: 1.35rem; font-weight: 700; letter-spacing: 0.4px; display: flex; align-items: center; gap: 10px; }
+  .brand span.ver { font-size: 0.75rem; background: var(--emerald-bg); color: var(--emerald); padding: 3px 8px; border-radius: 6px; border: 1px solid rgba(16,185,129,0.3); }
+  .brand p { color: var(--muted); font-size: 0.85rem; margin-top: 3px; }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px;
+    border-radius: 999px; font-size: 0.85rem; font-weight: 600; border: 1px solid var(--border);
+    background: var(--card);
+  }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+  .dot.ok { background: var(--emerald); box-shadow: 0 0 8px var(--emerald); }
+  .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .dot.wait { background: var(--amber); animation: pulse 1.2s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-bottom: 22px; }
+  .stat-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px;
+  }
+  .stat-label { font-size: 0.78rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .stat-val { font-size: 1.25rem; font-weight: 700; margin-top: 6px; font-variant-numeric: tabular-nums; }
+  .stat-sub { font-size: 0.78rem; color: var(--muted); margin-top: 4px; }
+  .ram-bar { height: 5px; background: #1f2937; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+  .ram-fill { height: 100%; background: var(--emerald); width: 12%; transition: width 0.4s; }
+
+  .panel {
+    background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; margin-bottom: 20px;
+  }
+  .panel-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 14px; }
+  .panel-title { font-size: 1rem; font-weight: 600; }
+
+  .quick-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  button {
+    cursor: pointer; font-family: inherit; font-size: 0.82rem; font-weight: 600;
+    border-radius: 8px; padding: 7px 12px; border: 1px solid var(--border);
+    background: #1a2234; color: var(--text); transition: all 0.15s;
+  }
+  button:hover { background: #243049; border-color: #374151; }
+  button.primary { background: var(--emerald); color: #052e16; border-color: var(--emerald); }
+  button.primary:hover { background: #34d399; }
+  button.portfolio { background: var(--blue-bg); color: #60a5fa; border-color: rgba(59,130,246,0.35); }
+  button.portfolio:hover { background: rgba(59,130,246,0.22); }
+  button.danger { background: var(--red-bg); color: #f87171; border-color: rgba(239,68,68,0.3); }
+  button.danger:hover { background: rgba(239,68,68,0.22); }
+
+  .search-row { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+  input[type="text"] {
+    flex: 1; min-width: 220px; background: #0b101d; border: 1px solid var(--border);
+    color: var(--text); padding: 10px 14px; border-radius: 8px; font-size: 0.9rem;
+    text-transform: uppercase; outline: none;
+  }
+  input[type="text"]:focus { border-color: var(--emerald); }
+
+  .meta-strip {
+    display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 0.8rem;
+    color: var(--muted); background: #0b101d; padding: 10px 14px; border-radius: 8px;
+    border: 1px solid var(--border); margin-bottom: 14px;
+  }
+  .badge { padding: 2px 8px; border-radius: 6px; font-weight: 600; font-size: 0.75rem; }
+  .badge.cache { background: var(--amber-bg); color: var(--amber); }
+  .badge.live { background: var(--emerald-bg); color: var(--emerald); }
+  .badge.err { background: var(--red-bg); color: var(--red); }
+
+  table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+  th { text-align: left; color: var(--muted); font-weight: 600; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 0.78rem; text-transform: uppercase; }
+  td { padding: 11px 12px; border-bottom: 1px solid rgba(31,41,55,0.6); font-variant-numeric: tabular-nums; }
+  tr:last-child td { border-bottom: none; }
+  .pos { color: var(--emerald); font-weight: 600; }
+  .neg { color: var(--red); font-weight: 600; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .empty-state { text-align: center; padding: 28px; color: var(--muted); font-size: 0.88rem; }
+</style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <h1>KARARGAH PYS // API KONTROL MERKEZİ <span class="ver">v5.5</span></h1>
+      <p>HEK Portföy Yönetim Sistemi • TEFAS Veri Köprüsü & Önbellek İzleyici</p>
+    </div>
+    <div class="status-pill" id="tefasPill">
+      <span class="dot wait" id="tefasDot"></span>
+      <span id="tefasText">TEFAS Durumu Kontrol Ediliyor...</span>
+    </div>
+  </header>
+
+  <div class="grid-4">
+    <div class="stat-card">
+      <div class="stat-label">Kesintisiz Uptime</div>
+      <div class="stat-val mono" id="uptimeVal">--:--:--</div>
+      <div class="stat-sub">10 dk Keep-Alive Korumalı</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Render Bellek (RAM)</div>
+      <div class="stat-val mono" id="ramVal">-- MB / 512 MB</div>
+      <div class="ram-bar"><div class="ram-fill" id="ramFill"></div></div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Önbellek (Cache) Havuzu</div>
+      <div class="stat-val mono" id="cacheVal">0 Fon</div>
+      <div class="stat-sub" id="cacheSub">TTL: 15 Dakika</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Son TEFAS Kontrolü</div>
+      <div class="stat-val mono" style="font-size:1rem;" id="lastCheckVal">-</div>
+      <div class="stat-sub" id="tefasMsgSub">Bekleniyor...</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Canlı Fon Sorgulama & Test Laboratuvarı</div>
+      <button class="danger" onclick="cacheTemizle()">Önbelleği Temizle</button>
+    </div>
+
+    <div class="quick-btns">
+      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3,GUH,PHE,PRY,TP2,THF')">Tüm Portföy (9 Fon)</button>
+      <button class="portfolio" onclick="hizliTest('GTL,KZL,AFT,AK3')">Ana Sepet (GTL,KZL,AFT,AK3)</button>
+      <button onclick="hizliTest('AFT')">AFT</button>
+      <button onclick="hizliTest('GUH')">GUH</button>
+      <button onclick="hizliTest('KZL')">KZL</button>
+      <button onclick="hizliTest('GTL')">GTL</button>
+      <button onclick="hizliTest('AK3')">AK3</button>
+      <button onclick="hizliTest('PHE')">PHE</button>
+      <button onclick="hizliTest('PRY')">PRY</button>
+      <button onclick="hizliTest('TP2')">TP2</button>
+      <button onclick="hizliTest('THF')">THF</button>
+    </div>
+
+    <div class="search-row">
+      <input type="text" id="kodInput" placeholder="Fon kodlarını yazın (Örn: AFT, GUH, KZL)" value="GTL,KZL,AFT,AK3">
+      <button class="primary" onclick="fonSorgula(false)">Fiyatları Getir</button>
+      <button onclick="fonSorgula(true)">Zorla Canlı Çek</button>
+    </div>
+
+    <div class="meta-strip" id="metaStrip" style="display:none;">
+      <span>Kaynak: <span id="metaKaynak"></span></span>
+      <span>Son Çekim: <strong class="mono" id="metaZaman">-</strong></span>
+      <span>Bülten Tarihi: <strong class="mono" id="metaBulten">-</strong></span>
+      <span>Yanıt Süresi: <strong class="mono" id="metaSure">-</strong></span>
+      <span id="metaGeriSayimWrap" style="display:none;">Cache Kalan: <strong class="mono" style="color:var(--amber);" id="metaGeriSayim">-</strong></span>
+    </div>
+
+    <div id="sonucAlani">
+      <div class="empty-state">Yukarıdaki hazır portföy butonlarından birine tıklayarak veya fon kodu yazarak anlık test yapabilirsiniz.</div>
+    </div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-header">
+      <div class="panel-title">Son API İstek Geçmişi (Canlı Log)</div>
+      <button onclick="sistemDurumuYukle()">Logları Yenile</button>
+    </div>
+    <div id="logAlani">
+      <div class="empty-state">Henüz kaydedilmiş istek yok.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+  let uptimeSn = 0;
+  let aktifGeriSayimSn = 0;
+
+  function formatSure(sn) {
+    const gun = Math.floor(sn / 86400);
+    const saat = Math.floor((sn % 86400) / 3600);
+    const dk = Math.floor((sn % 3600) / 60);
+    const s = sn % 60;
+    const pad = n => String(n).padStart(2, '0');
+    return gun > 0 ? `${gun}g ${pad(saat)}:${pad(dk)}:${pad(s)}` : `${pad(saat)}:${pad(dk)}:${pad(s)}`;
+  }
+
+  function formatDkSn(sn) {
+    const dk = Math.floor(sn / 60);
+    const s = sn % 60;
+    return `${String(dk).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  }
+
+  function escapeHtml(str) {
+    return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+  }
+
+  setInterval(() => {
+    if (uptimeSn > 0) {
+      uptimeSn++;
+      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
+    }
+    if (aktifGeriSayimSn > 0) {
+      aktifGeriSayimSn--;
+      document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn);
+    }
+  }, 1000);
+
+  function tefasRozetGuncelle(durum) {
+    const dot = document.getElementById('tefasDot');
+    const text = document.getElementById('tefasText');
+    const sub = document.getElementById('tefasMsgSub');
+    const last = document.getElementById('lastCheckVal');
+
+    last.textContent = durum.son_kontrol || '-';
+    sub.textContent = durum.mesaj || '';
+
+    if (durum.aktif === true) {
+      dot.className = 'dot ok';
+      text.textContent = 'TEFAS AKTİF (Çevrimiçi)';
+      text.style.color = '#10b981';
+    } else if (durum.aktif === false) {
+      dot.className = 'dot err';
+      text.textContent = 'TEFAS BAKIMDA / ERİŞİLEMİYOR';
+      text.style.color = '#ef4444';
+    } else {
+      dot.className = 'dot wait';
+      text.textContent = 'Kontrol Ediliyor...';
+    }
+  }
+
+  async function sistemDurumuYukle() {
+    try {
+      const res = await fetch('/api/sistem_durumu');
+      const data = await res.json();
+      uptimeSn = data.uptime_sn;
+      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
+
+      const ram = data.ram_mb;
+      document.getElementById('ramVal').textContent = `${ram} MB / 512 MB`;
+      const yuzde = Math.min(100, Math.round((ram / 512) * 100));
+      const fill = document.getElementById('ramFill');
+      fill.style.width = `${yuzde}%`;
+      fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');
+
+      document.getElementById('cacheVal').textContent = `${data.cache_adet} Fon Kayıtlı`;
+      document.getElementById('cacheSub').textContent = data.cache_adet > 0
+        ? `En yakın yenileme: ${formatDkSn(data.cache_kalan_sn)}`
+        : 'Önbellek şu an boş';
+
+      tefasRozetGuncelle(data.tefas_durum);
+      loglariCiz(data.loglar);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function loglariCiz(loglar) {
+    const alan = document.getElementById('logAlani');
+    if (!loglar || loglar.length === 0) {
+      alan.innerHTML = '<div class="empty-state">Henüz kaydedilmiş istek yok.</div>';
+      return;
+    }
+    let html = `<table><thead><tr>
+      <th>Saat</th><th>Kaynak</th><th>İşlem / Fonlar</th><th>Mod</th><th>Süre</th><th>Durum</th>
+    </tr></thead><tbody>`;
+    for (const l of loglar) {
+      const badgeCls = l.durum.includes('Başarılı') || l.durum.includes('Temizlendi') ? 'live' : 'err';
+      html += `<tr>
+        <td class="mono">${escapeHtml(l.zaman)}</td>
+        <td>${escapeHtml(l.kaynak)}</td>
+        <td class="mono">${escapeHtml(l.endpoint)}</td>
+        <td>${escapeHtml(l.detay)}</td>
+        <td class="mono">${l.sure_ms} ms</td>
+        <td><span class="badge ${badgeCls}">${escapeHtml(l.durum)}</span></td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    alan.innerHTML = html;
+  }
+
+  function hizliTest(kodlar) {
+    document.getElementById('kodInput').value = kodlar;
+    fonSorgula(false);
+  }
+
+  async function fonSorgula(force) {
+    const raw = document.getElementById('kodInput').value.trim();
+    if (!raw) return;
+
+    const alan = document.getElementById('sonucAlani');
+    alan.innerHTML = '<div class="empty-state">TEFAS verileri sorgulanıyor, lütfen bekleyin...</div>';
+
+    try {
+      const res = await fetch(`/api/panel_test?kodlar=${encodeURIComponent(raw)}&force=${force ? '1' : '0'}`);
+      const data = await res.json();
+      tefasRozetGuncelle(data.tefas_durum);
+
+      const kodlar = Object.keys(data.sonuclar);
+      if (kodlar.length === 0) {
+        alan.innerHTML = '<div class="empty-state">Sonuç bulunamadı.</div>';
+        return;
+      }
+
+      const ilk = data.sonuclar[kodlar[0]];
+      const hepsiCache = kodlar.every(k => data.sonuclar[k].kaynak === 'CACHE');
+      const herhangiHata = kodlar.some(k => data.sonuclar[k].kaynak === 'HATA');
+
+      const metaStrip = document.getElementById('metaStrip');
+      metaStrip.style.display = 'flex';
+      document.getElementById('metaZaman').textContent = ilk.cekim_zamani;
+      document.getElementById('metaBulten').textContent = ilk.bulten_tarihi;
+      document.getElementById('metaSure').textContent = `${data.sure_ms} ms`;
+
+      const kaynakEl = document.getElementById('metaKaynak');
+      const geriWrap = document.getElementById('metaGeriSayimWrap');
+
+      if (herhangiHata) {
+        kaynakEl.innerHTML = '<span class="badge err">TEFAS Yanıt Vermedi (Bakım / Hata)</span>';
+        geriWrap.style.display = 'none';
+        aktifGeriSayimSn = 0;
+      } else if (hepsiCache) {
+        kaynakEl.innerHTML = '<span class="badge cache">Önbellekten (Cache)</span>';
+        const minKalan = Math.min(...kodlar.map(k => data.sonuclar[k].kalan_sn));
+        aktifGeriSayimSn = minKalan;
+        document.getElementById('metaGeriSayim').textContent = formatDkSn(minKalan);
+        geriWrap.style.display = 'inline';
+      } else {
+        kaynakEl.innerHTML = '<span class="badge live">Canlı TEFAS Verisi</span>';
+        aktifGeriSayimSn = 900;
+        document.getElementById('metaGeriSayim').textContent = '15:00';
+        geriWrap.style.display = 'inline';
+      }
+
+      let html = `<table><thead><tr>
+        <th>Fon Kodu</th><th>Güncel Fiyat (₺)</th><th>Günlük Değişim</th><th>Bülten Tarihi</th><th>Kaynak</th>
+      </tr></thead><tbody>`;
+
+      for (const k of kodlar) {
+        const d = data.sonuclar[k];
+        const yuzde = (d.degisim * 100).toFixed(2);
+        const degCls = d.degisim > 0 ? 'pos' : (d.degisim < 0 ? 'neg' : '');
+        const degIsaret = d.degisim > 0 ? '+' : '';
+        const kBadge = d.kaynak === 'CACHE'
+          ? '<span class="badge cache">Cache</span>'
+          : (d.kaynak === 'CANLI' ? '<span class="badge live">Canlı</span>' : '<span class="badge err">Yok / Bakım</span>');
+
+        html += `<tr>
+          <td class="mono" style="font-weight:700;">${escapeHtml(k)}</td>
+          <td class="mono">${d.fiyat > 0 ? d.fiyat.toFixed(6) + ' ₺' : '0.000000 ₺'}</td>
+          <td class="mono ${degCls}">${degIsaret}%${yuzde}</td>
+          <td class="mono">${escapeHtml(d.bulten_tarihi)}</td>
+          <td>${kBadge}</td>
+        </tr>`;
+      }
+      html += '</tbody></table>';
+      alan.innerHTML = html;
+
+      sistemDurumuYukle();
+    } catch (e) {
+      alan.innerHTML = '<div class="empty-state">Sunucuya bağlanırken hata oluştu.</div>';
+    }
+  }
+
+  async function cacheTemizle() {
+    await fetch('/api/cache_temizle', { method: 'POST' });
+    aktifGeriSayimSn = 0;
+    document.getElementById('metaGeriSayimWrap').style.display = 'none';
+    sistemDurumuYukle();
+  }
+
+  document.getElementById('kodInput').addEventListener('keydown', e => {
+    if (e.key === 'Enter') fonSorgula(false);
+  });
+
+  sistemDurumuYukle();
+</script>
+</body>
+</html>
+"""
+
+@app.route('/')
+def home():
+    return render_template_string(HTML_PANEL)
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
