@@ -532,7 +532,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
       <strong>Yasal Uyarı:</strong> Bu yazılım yalnızca kişisel portföy takibi ve teknik veri entegrasyonu amacıyla açık kaynak olarak sunulmuştur; herhangi bir yatırım tavsiyesi niteliği taşımaz.
     </div>
     <div>Geliştirici: <strong>Haktan Eren Koçan</strong> • İletişim: <a href="mailto:haktanerenkocan@gmail.com">haktanerenkocan@gmail.com</a></div>
-    <div>Açık Kaynak (MIT): <a href="https://github.com/haktanerenkocan-ai/haktan-finance-api" target="_blank" rel="noopener">GitHub Deposu</a></div>
+    <div>Açık Kaynak (MIT): <a href="https://github.com/haktanerenkocan-ai/tefas-sheets-bridge" target="_blank" rel="noopener">GitHub Deposu</a></div>
   </footer>
 </div>
 
