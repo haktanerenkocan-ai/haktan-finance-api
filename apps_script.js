@@ -3,27 +3,32 @@
  * Geliştirici: Haktan Eren Koçan (haktanerenkocan@gmail.com)
  * Lisans: MIT
  *
- * Kurulum:
- * 1. Kendi Render sunucunuzu kurduktan sonra aşağıdaki API_URL adresini güncelleyin.
- * 2. Hücre içinde kullanım: =FON_TOPLU_CEK(A2:A6; "fiyat"; $Y$1)
- * 3. Sunucunun uykuya geçmemesi için 'apiUyandir' fonksiyonuna 10 dakikalık tetikleyici (Trigger) ekleyin.
+ * Kurulum ve Kişiselleştirme:
+ * 1. Aşağıdaki CONFIG bölümünden API_URL adresinizi girin.
+ * 2. İsterseniz MENU_NAME (üst menü adı) ve REFRESH_CELL (yenileme hücresi) ayarlarını değiştirin.
+ * 3. Hücre içinde kullanım: =FON_TOPLU_CEK(A2:A6; "fiyat"; $Y$1)
+ * 4. Sunucunun uykuya geçmemesi için Tetikleyiciler (Triggers) menüsünden 'apiUyandir'
+ *    fonksiyonunu 10 dakikada bir çalışacak şekilde ayarlayın.
  */
 
 var CONFIG = {
   API_URL: "https://SENIN-RENDER-SERVISIN.onrender.com/",
+  MENU_NAME: "📊 TEFAS Köprüsü", // Üst menüde görünecek isim (İstediğiniz gibi değiştirebilirsiniz)
+  REFRESH_CELL: "Y1",            // Fiyat yenilemeyi tetikleyen boş hücre (Örn: Y1, Z1)
   TIMEOUT_MS: 25000,
   MAX_RETRIES: 3,
   BASE_RETRY_DELAY: 1000,
-  FRESH_CACHE_SEC: 900,    // 15 dakika taze önbellek
-  BACKUP_CACHE_SEC: 86400, // 24 saat yedek kalkan önbellek
-  SLEEP_START_HOUR: 2,     // Gece 02:00 - 08:00 arası uyku tasarrufu
+  FRESH_CACHE_SEC: 900,          // 15 dakika taze önbellek
+  BACKUP_CACHE_SEC: 86400,       // 24 saat yedek kalkan önbellek
+  SLEEP_START_HOUR: 2,           // Gece 02:00 - 08:00 arası otomatik uyku tasarrufu
   SLEEP_END_HOUR: 8
 };
 
 function onOpen() {
   SpreadsheetApp.getUi()
-    .createMenu('📊 TEFAS Köprüsü')
+    .createMenu(CONFIG.MENU_NAME)
     .addItem('🔄 Fiyatları Yenile', 'otomatikYenile')
+    .addItem('⚡ Sunucuyu Uyandır', 'apiUyandir')
     .addToUi();
 }
 
@@ -45,7 +50,8 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
 
   var endpoint = tip === "fiyat" ? "toplu_fiyat" : "toplu_degisim";
   var kodlarString = kodlar.join(",").toUpperCase();
-  var url = CONFIG.API_URL + endpoint + "?kodlar=" + kodlarString;
+  var baseUrl = CONFIG.API_URL.replace(/\/+$/, "") + "/";
+  var url = baseUrl + endpoint + "?kodlar=" + kodlarString;
 
   var rawKey = "FON_" + endpoint + "_" + kodlarString;
   var cacheKey = rawKey.length > 200
@@ -115,21 +121,52 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
   return kodlar.map(function() { return ["Hata!"]; });
 }
 
-function otomatikYenile() {
-  var saat = new Date().getHours();
-  if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) return;
+/**
+ * Tablodaki tetikleyici hücreyi güncelleyerek tüm fiyatları tazeler.
+ * Hem üst menüden manuel hem de saatlik tetikleyici ile otomatik çalışabilir.
+ */
+function otomatikYenile(e) {
+  if (e) {
+    var saat = new Date().getHours();
+    if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) return;
+  }
   var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-  sheet.getRange("Y1").setValue(new Date());
+  sheet.getRange(CONFIG.REFRESH_CELL).setValue(new Date());
+  if (!e) {
+    SpreadsheetApp.getActiveSpreadsheet().toast(
+      "Fiyat yenileme tetiklendi (" + CONFIG.REFRESH_CELL + ").",
+      CONFIG.MENU_NAME,
+      3
+    );
+  }
 }
 
 /**
  * Render ücretsiz planının 15 dakikalık uyku sınırına takılmaması için
- * Zaman Odaklı Tetikleyiciler (Triggers) üzerinden 10 dakikada bir çalıştırın.
+ * hem üst menüden manuel test edilebilir hem de Tetikleyiciler (Triggers)
+ * üzerinden 10 dakikada bir otomatik çalıştırılabilir.
  */
-function apiUyandir() {
-  var saat = new Date().getHours();
-  if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) return;
+function apiUyandir(e) {
+  if (e) {
+    var saat = new Date().getHours();
+    if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) return;
+  }
   try {
-    UrlFetchApp.fetch(CONFIG.API_URL, { muteHttpExceptions: true });
-  } catch (e) {}
+    var res = UrlFetchApp.fetch(CONFIG.API_URL, { muteHttpExceptions: true });
+    if (!e) {
+      var kod = res.getResponseCode();
+      var mesaj = kod === 200
+        ? "Sunucu aktif ve yanıt verdi (HTTP 200)."
+        : "Sunucu uyanıyor, yanıt kodu: " + kod;
+      SpreadsheetApp.getActiveSpreadsheet().toast(mesaj, CONFIG.MENU_NAME, 4);
+    }
+  } catch (err) {
+    if (!e) {
+      SpreadsheetApp.getActiveSpreadsheet().toast(
+        "Sunucuya ulaşılamadı: " + err.message,
+        CONFIG.MENU_NAME,
+        5
+      );
+    }
+  }
 }
