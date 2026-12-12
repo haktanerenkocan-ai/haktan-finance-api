@@ -6,18 +6,20 @@
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
 
-**Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu portföy takibi yapan kullanıcılar için geliştirilmiş; **pytefas** altyapısını kullanarak TEFAS verilerini düşük bellek tüketimi, fon bazlı akıllı önbellek (cache) ve gömülü canlı izleme paneliyle sunan açık kaynak Python/Flask veri köprüsü.
+**Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu portföy takibi yapanlar için geliştirilmiş; **pytefas** altyapısını kullanarak TEFAS verilerini düşük bellek tüketimi, akıllı önbellek (cache) ve gömülü canlı izleme paneliyle sunan açık kaynak Python/Flask veri köprüsü.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/haktanerenkocan-ai/haktan-finance-api)
 
 ---
 
-## Teknoloji Yığını ve Çalışma Mantığı
+## Nedir ve Neden Çalışır? (Temel Mantık)
 
-* **[pytefas](https://pypi.org/project/pytefas/):** TEFAS'ın resmi JSON API uçlarına doğrudan bağlanarak yatırım fonlarının (`YAT`) güncel birim fiyatlarını ve geçmiş iş günü verilerini çeken temel veri istemcisidir.
-* **Flask & Gunicorn:** `pytefas` üzerinden alınan verileri hafif JSON formatına dönüştüren REST API katmanıdır. Ücretsiz bulut sunucuların 512 MB RAM sınırına takılmamak için tek worker (`--workers 1 --threads 2`) ve zorunlu bellek temizliği (`gc.collect()`) ile çalışır.
-* **Fon Bazlı Akıllı Önbellek (`FUND_CACHE`):** Her fon kodu bellekte 15 dakika (900 sn) boyunca bağımsız olarak saklanır; TEFAS'ın dakikalık istek limitine takılmadan ardışık sorguları milisaniyeler içinde yanıtlar.
-* **Google Apps Script (`apps_script.js`):** Google Sheets hücrelerinden gelen toplu fon sorgularını API'ye iletir, çift katmanlı önbellek (`CacheService`) tutar ve 10 dakikalık tetikleyici ile sunucuyu uyanık tutar.
+Google E-Tablolar, standart `IMPORTXML` veya `IMPORTHTML` formülleriyle TEFAS'ın dinamik JSON altyapısından doğrudan fiyat çekemez. TEFAS sunucularına arka arkaya yapılan doğrudan istekler ise hız sınırına (rate-limit) takılır veya zaman aşımı hatası verir.
+
+**TEFAS Sheets Bridge** bu sorunu üç katmanlı bir yapıyla çözer:
+1. **Veri Çekme (`pytefas`):** TEFAS'ın resmi JSON API uçlarına bağlanarak yatırım fonlarının (`YAT`) güncel birim fiyatlarını ve son iki iş günü arasındaki değişim oranlarını çeker.
+2. **Akıllı Önbellek (`Flask + RAM Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur.
+3. **Google Sheets Entegrasyonu (`apps_script.js`):** Tek bir formülle tablonuzdaki tüm fon kodlarını toplu halde sunucuya gönderir ve gelen fiyatları hücrelerinize otomatik dağıtır.
 
 ---
 
@@ -25,7 +27,7 @@
 
 ```mermaid
 flowchart LR
-    GS["Google Sheets<br/>(apps_script.js)"] -->|"/toplu_fiyat<br/>/toplu_degisim"| API["TEFAS Sheets Bridge<br/>(Flask REST API)"]
+    GS["Google Sheets<br/>(apps_script.js)"] -->|"/toplu_fiyat<br/>/toplu_degisim"| API["TEFAS Sheets Bridge<br/>(Kendi Render Sunucun)"]
     GS -.->|"10 dk Keep-Alive<br/>(apiUyandir)"| API
     WEB["Tarayıcı / Web Panel<br/>(/)"] -->|"Canlı Test & Log"| API
     API --> CACHE{"Fon Bazlı RAM Cache<br/>(TTL: 15 Dk)"}
@@ -36,11 +38,23 @@ flowchart LR
 
 ---
 
-## Kullanım Örnekleri
+## Sıfırdan Kurulum Rehberi (5 Dakika)
 
-### 1. Google Sheets Portföy Tablosu Örneği
+### Adım 1: Kendi Sunucunuzu Oluşturun
+1. Sayfanın başındaki mor **Deploy to Render** butonuna tıklayın ve ücretsiz Render hesabınızla giriş yapın.
+2. Servisinize bir isim verip kurulumu başlatın. Kurulum tamamlandığında size özel sunucu adresinizi (örneğin `https://tefas-koprum.onrender.com`) kopyalayın.
 
-Tablonuzda fon kodlarını tek bir sütuna alt alta yazıp, yan sütuna tek bir formül girerek tüm portföyünüzün fiyatlarını ve günlük değişim oranlarını tek seferde çekebilirsiniz:
+### Adım 2: Google E-Tablonuza Kodu Ekleyin
+1. Google E-Tablonuzu açın ve üst menüden **Uzantılar > Apps Komut Dosyası (Apps Script)** yolunu izleyin.
+2. Açılan editördeki mevcut kodları silin ve bu depodaki [`apps_script.js`](apps_script.js) dosyasının içeriğini yapıştırın.
+3. Kodun en üstündeki `API_URL` satırına kendi Render adresinizi yazıp (**Kaydet** / `Ctrl+S`) kaydedin:
+   ```javascript
+   API_URL: "[https://tefas-koprum.onrender.com/](https://tefas-koprum.onrender.com/)",
+   ```
+4. **Google E-Tablonuzun sayfasını yenileyin (`F5`).** Sayfa yüklendikten birkaç saniye sonra üst menü çubuğunda **`📊 TEFAS Köprüsü`** adlı yeni bir menü otomatik olarak belirecektir.
+
+### Adım 3: Tablonuzda Formülü Kullanın
+Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk hücreye aşağıdaki formülü girin:
 
 | Hücre | A (Fon Kodu) | B (Adet / Lot) | C (Güncel Fiyat ₺) | D (Günlük Değişim) | E (Toplam Değer ₺) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -50,59 +64,67 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazıp, yan sütuna tek bir 
 | **4** | `KZL` | `2200` | *(Otomatik dolar)* | *(Otomatik dolar)* | `=B4*C4` |
 | **5** | `GTL` | `5000` | *(Otomatik dolar)* | *(Otomatik dolar)* | `=B5*C5` |
 
-> **İpucu:** `C2` ve `D2` hücrelerine yazdığınız formüller dizi (array) olarak çalışır ve `A2:A5` aralığındaki tüm fonların verisini **tek bir API isteğiyle** aşağıya doğru otomatik doldurur. Sağ üst köşedeki **`📊 TEFAS Köprüsü > 🔄 Fiyatları Yenile`** menüsüne bastığınızda `$Y$1` hücresi güncellenir ve tüm tablo tazelenir.
+* **Formül Parametreleri Nasıl Çalışır?**
+  * `A2:A5`: Fon kodlarınızın bulunduğu hücre aralığıdır. Alt satırlara tekrar formül yazmanıza gerek yoktur; tek formül tüm aralığı otomatik doldurur.
+  * `"fiyat"` / `"degisim"`: Birim fiyat için `"fiyat"`, günlük yüzdesel değişim için `"degisim"` yazılır.
+  * `$Y$1`: Tablonuzdaki **boş bir tetikleyici hücresidir** (isterseniz kod içinden `Z1` veya başka boş bir hücre olarak da değiştirebilirsiniz). Üst menüdeki **`📊 TEFAS Köprüsü > 🔄 Fiyatları Yenile`** seçeneğine tıkladığınızda (Apps Script ilk seferde sizden onay izni isteyecektir), sistem `$Y$1` hücresine o anki saati yazar ve tablodaki tüm fiyatları tazeler.
 
 ---
 
-### 2. Kendi Kodunuzda / Projelerinizde Kullanım
+## Önerilen Yapılandırma ve En İyi Kullanım İpuçları
 
-Kurduğunuz sunucuyu Google Sheets dışında kendi Python scriptlerinizde, web sitenizde veya mobil uygulamalarınızda da doğrudan JSON API olarak kullanabilirsiniz:
+Sistemin kesintisiz ve hatasız çalışması için şu ayarları yapmanız önerilir:
 
-**Tarayıcı veya Terminal (cURL) ile Test:**
+1. **10 Dakikalık Keep-Alive Tetikleyicisi (`apiUyandir`) — Şiddetle Önerilir:**
+   Render'ın ücretsiz sunucuları 15 dakika boyunca istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir.
+   * **Nasıl yapılır?** Apps Script ekranında sol menüden **Tetikleyiciler (Saat ikonu) > Tetikleyici Ekle** yolunu izleyin; fonksiyon olarak **`apiUyandir`**, etkinlik kaynağı olarak **Zamana dayalı**, tür olarak **Dakika sayacı** ve aralık olarak **Her 10 dakikada bir** seçip kaydedin. *(Kod gece 02:00–08:00 arası otomatik uyku tasarrufu yapar).*
+2. **Otomatik Fiyat Güncelleme Tetikleyicisi (`otomatikYenile`) — İsteğe Bağlı:**
+   Fiyatların siz butona basmadan gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz.
+3. **Tek Formülle Toplu Sorgulama Yapın:**
+   Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A10; ...)`) verin. Bu sayede 10 fon için 10 ayrı istek yerine **tek bir istek** atılır; hem TEFAS'ın dakikada 6 istek sınırına takılmazsınız hem de sunucu RAM'i minimumda kalır.
+4. **Panel Güvenliği (`ADMIN_TOKEN`):**
+   Render panelinizin adresini başkalarıyla paylaşıyorsanız, Render **Environment** sekmesinden `ADMIN_TOKEN` değişkenine bir şifre tanımlayın. Böylece paneldeki *"Önbelleği Temizle"* butonu yalnızca sizin şifrenizle çalışır.
+
+---
+
+## Harici Projelerde Kullanım (Python / JavaScript / cURL)
+
+Kurduğunuz sunucuyu Google Sheets dışında kendi yazılımlarınızda da JSON API olarak kullanabilirsiniz:
+
+**Terminal (cURL):**
 ```bash
-curl "[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_fiyat?kodlar=AFT,GUH,KZL](https://SENIN-RENDER-SERVISIN.onrender.com/toplu_fiyat?kodlar=AFT,GUH,KZL)"
+curl "[https://tefas-koprum.onrender.com/toplu_fiyat?kodlar=AFT,GUH,KZL](https://tefas-koprum.onrender.com/toplu_fiyat?kodlar=AFT,GUH,KZL)"
 ```
 
-**Python ile Veri Çekme:**
+**Python:**
 ```python
 import requests
 
-url = "[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_fiyat](https://SENIN-RENDER-SERVISIN.onrender.com/toplu_fiyat)"
-yanit = requests.get(url, params={"kodlar": "AFT,GUH,KZL,GTL"})
-fiyatlar = yanit.json()
-
+url = "[https://tefas-koprum.onrender.com/toplu_fiyat](https://tefas-koprum.onrender.com/toplu_fiyat)"
+fiyatlar = requests.get(url, params={"kodlar": "AFT,GUH,KZL,GTL"}).json()
 print("AFT Güncel Fiyat:", fiyatlar.get("AFT"))
 ```
 
-**JavaScript (Fetch API) ile Veri Çekme:**
+**JavaScript (Fetch):**
 ```javascript
-fetch("[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL](https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL)")
+fetch("[https://tefas-koprum.onrender.com/toplu_degisim?kodlar=AFT,KZL](https://tefas-koprum.onrender.com/toplu_degisim?kodlar=AFT,KZL)")
   .then(res => res.json())
-  .then(degisimler => console.log("Günlük Değişimler:", degisimler));
+  .then(data => console.log("Günlük Değişimler:", data));
 ```
-
----
-
-## Adım Adım Kurulum Rehberi
-
-1. **Kendi API Sunucunuzu Başlatın:** Sayfanın başındaki **Deploy to Render** butonuna tıklayarak ücretsiz Render hesabınızda saniyeler içinde bağımsız bir servis oluşturun ve size verilen `https://....onrender.com` adresini kopyalayın.
-2. **Apps Script Kodunu Ekleyin:** Google E-Tablonuzda **Uzantılar > Apps Komut Dosyası** yolunu izleyin. Bu depodaki [`apps_script.js`](apps_script.js) içeriğini yapıştırın ve `API_URL` satırına kendi Render adresinizi yazıp kaydedin.
-3. **Uyku Modunu Engelleyin:** Apps Script sol menüsündeki **Tetikleyiciler (Triggers)** bölümünden `apiUyandir` fonksiyonunu **Zaman Odaklı > 10 dakikada bir** çalışacak şekilde ayarlayın.
-4. **Canlı Panelden İzleyin:** Kendi Render adresinizi tarayıcıda açarak TEFAS'ın aktiflik durumunu, sunucu RAM kullanımını, önbellek geri sayımını ve son istek loglarını takip edin.
 
 ---
 
 ## Ortam Değişkenleri (Environment Variables)
 
-Python koduna dokunmadan Render panelindeki **Environment** sekmesinden şu ayarları özelleştirebilirsiniz:
+Python koduna müdahale etmeden Render **Environment** sekmesinden özelleştirebileceğiniz ayarlar:
 
 | Değişken | Varsayılan Değer | Açıklama |
 | :--- | :--- | :--- |
-| `APP_TITLE` | `TEFAS SHEETS BRIDGE` | Kontrol panelinin ana başlığı |
+| `APP_TITLE` | `TEFAS SHEETS BRIDGE` | Canlı izleme panelinin ana başlığı |
 | `APP_SUBTITLE` | `Açık Kaynak TEFAS Veri Köprüsü...` | Panel alt açıklaması |
-| `DEFAULT_FUNDS` | `AFT,GUH,KZL,GTL,AK3` | Panelde tek tıkla test edilecek varsayılan fon sepeti |
+| `DEFAULT_FUNDS` | `AFT,GUH,KZL,GTL,AK3` | Panelde tek tıkla test edilecek örnek fon sepeti |
 | `CACHE_TTL_SEC` | `900` | Önbellek geçerlilik süresi (saniye cinsinden) |
-| `ADMIN_TOKEN` | *(Boş)* | Doldurulursa panelden önbellek temizleme işlemi için şifre ister |
+| `ADMIN_TOKEN` | *(Boş)* | Doldurulursa önbellek temizleme işlemi için şifre ister |
 
 ---
 
