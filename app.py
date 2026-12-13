@@ -12,6 +12,7 @@ tefas_crawler = Crawler()
 # ============================================================
 # ORTAM DEĞİŞKENLERİ & YAPILANDIRMA (HERKES KENDİNE GÖRE AYARLAYABİLİR)
 # ============================================================
+APP_VERSION = "v6.0.3"
 APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
 APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
 DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
@@ -209,7 +210,7 @@ def get_pytefas_data(kodlar, force_refresh=False):
 def health_check():
     return jsonify({
         "status": "ok",
-        "version": "6.0.2",
+        "version": APP_VERSION,
         "uptime_sn": int(time.time() - BASLANGIC_ZAMANI),
         "ram_mb": get_ram_mb(),
         "cache_adet": len(FUND_CACHE)
@@ -279,7 +280,7 @@ def api_sistem_durumu():
     if FUND_CACHE:
         en_yakin_bitis = max(0, int(min(CACHE_SURESI - (simdi - v["ts"]) for v in FUND_CACHE.values())))
 
-    return jsonify({
+    resp = jsonify({
         "uptime_sn": int(simdi - BASLANGIC_ZAMANI),
         "ram_mb": get_ram_mb(),
         "cache_adet": len(FUND_CACHE),
@@ -291,6 +292,8 @@ def api_sistem_durumu():
         "loglar": list(ISLEM_LOGLARI),
         "sunucu_saati": simdi_str()
     })
+    resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    return resp
 
 @app.route('/api/cache_temizle', methods=['POST'])
 def api_cache_temizle():
@@ -305,7 +308,7 @@ def api_cache_temizle():
     FUND_CACHE.clear()
     gc.collect()
     log_ekle("Web Panel", "Cache Temizle", str(adet) + " fon silindi", 0.5, "Temizlendi")
-    return jsonify({"ok": True, "silinen": adet})
+    return jsonify({"ok": True, "silinen": adet, "cache_adet": 0})
 
 # ============================================================
 # ANA SAYFA (TEFAS SHEETS BRIDGE KONTROL MERKEZİ)
@@ -442,7 +445,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
 <div class="container">
   <header>
     <div class="brand">
-      <h1>{{ app_title }} <span class="ver">v6.0</span></h1>
+      <h1>{{ app_title }} <span class="ver">{{ app_version }}</span></h1>
       <p>{{ app_subtitle }}</p>
     </div>
     <div class="header-right">
@@ -497,7 +500,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     <div class="search-row">
       <input type="text" id="kodInput" placeholder="Fon kodlarını virgülle yazın (Örn: AFT, GUH, KZL)" value="{{ default_funds_str }}">
       <button class="primary" onclick="fonSorgula(false)">Fiyatları Getir</button>
-      <button class="danger" style="background:#1a2234; color:#f3f4f6; border-color:#1f2937;" onclick="fonSorgula(true)">Zorla Canlı Çek</button>
+      <button style="background:#1a2234; color:#f3f4f6; border-color:#1f2937;" onclick="fonSorgula(true)">Zorla Canlı Çek</button>
     </div>
 
     <div class="meta-strip" id="metaStrip" style="display:none;">
@@ -595,6 +598,14 @@ HTML_PANEL = r"""<!DOCTYPE html>
     return String(str).replace(/[&<>"']/g, function(m) { return map[m]; });
   }
 
+  function cacheKartSifirla() {
+    document.getElementById('cacheVal').textContent = '0 Fon Kayıtlı';
+    document.getElementById('cacheSub').textContent = 'Önbellek şu an boş';
+    document.getElementById('cacheTags').innerHTML = '';
+    aktifGeriSayimSn = 0;
+    document.getElementById('metaGeriSayimWrap').style.display = 'none';
+  }
+
   setInterval(function() {
     if (uptimeSn > 0) {
       uptimeSn++;
@@ -638,7 +649,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
 
   async function sistemDurumuYukle() {
     try {
-      var res = await fetch('/api/sistem_durumu');
+      var res = await fetch('/api/sistem_durumu?t=' + Date.now(), { cache: 'no-store' });
       var data = await res.json();
       uptimeSn = data.uptime_sn;
       adminRequired = Boolean(data.admin_required);
@@ -651,16 +662,16 @@ HTML_PANEL = r"""<!DOCTYPE html>
       fill.style.width = yuzde + '%';
       fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');
 
-      document.getElementById('cacheVal').textContent = data.cache_adet + ' Fon Kayıtlı';
-      document.getElementById('cacheSub').textContent = data.cache_adet > 0
-        ? ('En yakın yenileme: ' + formatDkSn(data.cache_kalan_sn))
-        : 'Önbellek şu an boş';
-
-      var tagsEl = document.getElementById('cacheTags');
-      var kodlar = data.cache_kodlar || [];
-      tagsEl.innerHTML = kodlar.map(function(k) {
-        return '<span class="cache-tag mono">' + escapeHtml(k) + '</span>';
-      }).join('');
+      if (data.cache_adet > 0) {
+        document.getElementById('cacheVal').textContent = data.cache_adet + ' Fon Kayıtlı';
+        document.getElementById('cacheSub').textContent = 'En yakın yenileme: ' + formatDkSn(data.cache_kalan_sn);
+        var kodlar = data.cache_kodlar || [];
+        document.getElementById('cacheTags').innerHTML = kodlar.map(function(k) {
+          return '<span class="cache-tag mono">' + escapeHtml(k) + '</span>';
+        }).join('');
+      } else {
+        cacheKartSifirla();
+      }
 
       tefasRozetGuncelle(data.tefas_durum);
       loglariCiz(data.loglar);
@@ -705,8 +716,8 @@ HTML_PANEL = r"""<!DOCTYPE html>
     alan.innerHTML = '<div class="empty-state">TEFAS verileri sorgulanıyor, lütfen bekleyin...</div>';
 
     try {
-      var url = '/api/panel_test?kodlar=' + encodeURIComponent(raw) + '&force=' + (force ? '1' : '0');
-      var res = await fetch(url);
+      var url = '/api/panel_test?kodlar=' + encodeURIComponent(raw) + '&force=' + (force ? '1' : '0') + '&t=' + Date.now();
+      var res = await fetch(url, { cache: 'no-store' });
       var data = await res.json();
       tefasRozetGuncelle(data.tefas_durum);
 
@@ -799,6 +810,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     }
     var res = await fetch('/api/cache_temizle', {
       method: 'POST',
+      cache: 'no-store',
       headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
       body: JSON.stringify({ token: token })
     });
@@ -806,9 +818,10 @@ HTML_PANEL = r"""<!DOCTYPE html>
       alert("Yetkisiz işlem: Şifre hatalı.");
       return;
     }
-    aktifGeriSayimSn = 0;
-    document.getElementById('metaGeriSayimWrap').style.display = 'none';
-    sistemDurumuYukle();
+    cacheKartSifirla();
+    document.getElementById('sonucAlani').innerHTML = '<div class="empty-state">Önbellek temizlendi. Güncel veri çekmek için fon sorgulayabilirsiniz.</div>';
+    document.getElementById('metaStrip').style.display = 'none';
+    await sistemDurumuYukle();
   }
 
   function endpointKopyala() {
@@ -835,6 +848,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
 def home():
     return render_template_string(
         HTML_PANEL,
+        app_version=APP_VERSION,
         app_title=APP_TITLE,
         app_subtitle=APP_SUBTITLE,
         default_funds=DEFAULT_FUNDS,
