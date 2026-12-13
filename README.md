@@ -1,6 +1,6 @@
-# TEFAS Sheets Bridge
+# TEFAS Sheets Bridge *(TEFAS E-Tablolar Köprüsü)*
 
-![Version](https://img.shields.io/badge/version-v6.0.1-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-v6.0.2-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
 ![pytefas](https://img.shields.io/badge/Data-pytefas-f59e0b?style=flat-square)
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
@@ -20,6 +20,17 @@ Google E-Tablolar, standart `IMPORTXML` veya `IMPORTHTML` formülleriyle TEFAS'�
 1. **Veri Çekme (`pytefas`):** TEFAS'ın resmi JSON API uçlarına bağlanarak yatırım fonlarının (`YAT`) güncel birim fiyatlarını ve son iki iş günü arasındaki değişim oranlarını çeker.
 2. **Akıllı Önbellek (`Flask + RAM Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur.
 3. **Google Sheets Entegrasyonu (`apps_script.js`):** Tek bir formülle tablonuzdaki tüm fon kodlarını toplu halde sunucuya gönderir ve gelen fiyatları hücrelerinize otomatik dağıtır.
+
+---
+
+## Güvenlik, Gizlilik ve Şeffaflık Garantisi
+
+Finansal takip araçlarında kullanıcı güvenliği en temel önceliktir. Bu proje baştan sona şeffaflık ilkesiyle tasarlanmıştır:
+
+* **%100 Açık Kaynak Kod:** Sunucu tarafı (`app.py`) ve Google E-Tablolar tarafı (`apps_script.js`) dahil tüm kaynak kodları bu depoda satır satır incelemeye açıktır.
+* **İndirilebilir Dosya / Virüs Riski Yok:** Bilgisayarınıza veya telefonunuza herhangi bir `.exe`, `.bat` ya da kurulum dosyası indirilmez. Sistem yalnızca kendi bulut hesabınızda çalışan Python ve Google Apps Script metinlerinden oluşur.
+* **Sıfır Veri Toplama (Zero Data Collection):** Kurulumu kendi Render hesabınızda yaptığınız için tüm veri trafiği yalnızca **sizin Google E-Tablonuz ile sizin sunucunuz** arasında gerçekleşir. Portföy miktarlarınız, fon dağılımınız veya kişisel bilgileriniz hiçbir veri tabanına kaydedilmez ve geliştiriciye iletilmez.
+* **Minimum İzin Kapsamı:** `apps_script.js` kodu yalnızca yapıştırdığınız aktif E-Tablo dosyasındaki hücreleri okuma/yazma ve belirlediğiniz API adresine istek gönderme izni kullanır; Google Drive'daki diğer dosyalarınıza veya e-postalarınıza erişmez.
 
 ---
 
@@ -61,8 +72,6 @@ flowchart LR
    * **`🔄 Fiyatları Yenile`:** Tablodaki tüm fon fiyatlarını ve değişim oranlarını anında günceller.
    * **`⚡ Sunucuyu Uyandır`:** Sunucunuzun o an aktif olup olmadığını kontrol eder ve sağ alt köşede durum bildirimi gösterir.
 
-> **Not:** Menüdeki butonlara ilk kez tıkladığınızda Google güvenlik gereği *"Yetkilendirme Gerekli"* uyarısı gösterir. **Devam Et > Gelişmiş > Projeye Git (güvenli değil)** adımlarını izleyerek kendi hesabınıza izin vermeniz yeterlidir.
-
 ### Adım 3: Tablonuzda Formülü Kullanın
 Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk hücreye aşağıdaki formülü girin:
 
@@ -83,23 +92,32 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
 
 ## Önerilen Yapılandırma ve En İyi Kullanım İpuçları
 
-Sistemin kesintisiz ve hatasız çalışması için şu ayarları yapmanız önerilir:
-
 1. **10 Dakikalık Otomatik Uyandırma Tetikleyicisi (`apiUyandir`) — Şiddetle Önerilir:**
-   Üst menüdeki `⚡ Sunucuyu Uyandır` butonu anlık kontrol içindir. Render'ın ücretsiz sunucuları 15 dakika istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir. Bunu önlemek için `apiUyandir` komutunu arka planda otomatik çalışacak şekilde kurun:
+   Render'ın ücretsiz sunucuları 15 dakika istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir.
    * **Nasıl yapılır?** Apps Script ekranında sol menüden **Tetikleyiciler (Saat ikonu) > Tetikleyici Ekle** yolunu izleyin; fonksiyon olarak **`apiUyandir`**, etkinlik kaynağı olarak **Zamana dayalı**, tür olarak **Dakika sayacı** ve aralık olarak **Her 10 dakikada bir** seçip kaydedin. *(Kod gece 02:00–08:00 arası otomatik uyku tasarrufu yapar).*
 2. **Saatlik Otomatik Fiyat Güncelleme (`otomatikYenile`) — İsteğe Bağlı:**
    Fiyatların siz menüden butona basmadan gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz.
 3. **Tek Formülle Toplu Sorgulama Yapın:**
-   Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A10; ...)`) verin. Bu sayede 10 fon için 10 ayrı istek yerine **tek bir istek** atılır; hem TEFAS'ın dakikada 6 istek sınırına takılmazsınız hem de sunucu RAM'i minimumda kalır.
+   Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A10; ...)`) verin. Bu sayede 10 fon için 10 ayrı istek yerine **tek bir istek** atılır.
 4. **Panel Güvenliği (`ADMIN_TOKEN`):**
-   Render panelinizin adresini başkalarıyla paylaşıyorsanız, Render **Environment** sekmesinden `ADMIN_TOKEN` değişkenine bir şifre tanımlayın. Böylece paneldeki *"Önbelleği Temizle"* butonu yalnızca sizin şifrenizle çalışır.
+   Render panelinizin adresini başkalarıyla paylaşıyorsanız, Render **Environment** sekmesinden `ADMIN_TOKEN` değişkenine bir şifre tanımlayın.
+
+---
+
+## Sıkça Sorulan Sorular (SSS)
+
+**1. Google Apps Script çalıştırırken neden "Bu uygulama Google tarafından doğrulanmadı" uyarısı veriyor?**
+Çünkü kodu kendi Google hesabınızın içinde özel bir script olarak oluşturuyorsunuz ve harici bir mağazaya yüklemiyorsunuz. Bu standart bir güvenlik adımıdır; **Gelişmiş > Projeye Git (güvenli değil) > İzin Ver** adımlarıyla yalnızca kendi hesabınıza kendi kodunuzu çalıştırma izni vermiş olursunuz.
+
+**2. Hafta sonu veya resmi tatillerde fiyatlar neden değişmiyor?**
+TEFAS yalnızca iş günlerinde yeni bülten fiyatı yayınlar. Hafta sonu ve tatil günlerinde sistem son açıklanan iş günü fiyatını korur; web kontrol paneli de durumu otomatik olarak *"Hafta Sonu (Piyasa Kapalı)"* şeklinde gösterir.
+
+**3. Render ücretsiz plan kotası biter mi?**
+Render ücretsiz web servisleri aylık **750 saat** kullanım hakkı verir (bir ay 720–744 saattir). Tek bir servis çalıştırdığınız sürece ay boyunca kesintisiz ve tamamen ücretsiz kullanabilirsiniz.
 
 ---
 
 ## Harici Projelerde Kullanım (Python / JavaScript / cURL)
-
-Kurduğunuz sunucuyu Google Sheets dışında kendi yazılımlarınızda da JSON API olarak kullanabilirsiniz:
 
 **Terminal (cURL):**
 ```bash
@@ -126,8 +144,6 @@ fetch("[https://tefas-koprum.onrender.com/toplu_degisim?kodlar=AFT,KZL](https://
 
 ## Ortam Değişkenleri (Environment Variables)
 
-Python koduna müdahale etmeden Render **Environment** sekmesinden özelleştirebileceğiniz ayarlar:
-
 | Değişken | Varsayılan Değer | Açıklama |
 | :--- | :--- | :--- |
 | `APP_TITLE` | `TEFAS SHEETS BRIDGE` | Canlı izleme panelinin ana başlığı |
@@ -143,6 +159,7 @@ Python koduna müdahale etmeden Render **Environment** sekmesinden özelleştire
 | Metod | Uç Nokta | Parametreler | Açıklama |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/` | — | Canlı Kontrol Merkezi ve Fon Test Laboratuvarı (HTML) |
+| `GET` | `/health` | — | Sunucu çalışma durumu, uptime ve bellek özeti (JSON) |
 | `GET` | `/toplu_fiyat` | `kodlar` (virgülle ayrılmış) | İstenen fonların en güncel birim fiyatlarını JSON döner |
 | `GET` | `/toplu_degisim` | `kodlar` (virgülle ayrılmış) | İstenen fonların son iki iş günü arasındaki değişim oranını döner |
 | `GET` | `/api/panel_test` | `kodlar`, `force` (`0` veya `1`) | Panel arayüzü için fiyat, değişim, bülten tarihi ve cache süresini döner |
