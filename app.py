@@ -811,7 +811,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     var res = await fetch('/api/cache_temizle', {
       method: 'POST',
       cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token: token })
     });
     if (!res.ok) {
