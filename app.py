@@ -77,7 +77,6 @@ def get_pytefas_data(kodlar, force_refresh=False):
     detaylar = {}
     eksik_kodlar = []
 
-    # 1. Önce önbellekte taze verisi olan fonları ayıkla
     if not force_refresh:
         for kod in kodlar:
             kayit = FUND_CACHE.get(kod)
@@ -98,11 +97,9 @@ def get_pytefas_data(kodlar, force_refresh=False):
     else:
         eksik_kodlar = list(kodlar)
 
-    # Tüm kodlar önbellekten karşılandıysa TEFAS'a gitmeden dön
     if not eksik_kodlar:
         return sonuclar_fiyat, sonuclar_degisim, detaylar
 
-    # 2. Eksik kodlar için TEFAS'tan veri çek
     bugun = datetime.now(TR_TZ)
     baslangic = (bugun - timedelta(days=7)).strftime("%Y-%m-%d")
     bitis = bugun.strftime("%Y-%m-%d")
@@ -206,8 +203,18 @@ def get_pytefas_data(kodlar, force_refresh=False):
     return sonuclar_fiyat, sonuclar_degisim, detaylar
 
 # ============================================================
-# GOOGLE SHEETS ENDPOINT'LERİ
+# SAĞLIK KONTROLÜ & GOOGLE SHEETS ENDPOINT'LERİ
 # ============================================================
+@app.route('/health')
+def health_check():
+    return jsonify({
+        "status": "ok",
+        "version": "6.0.2",
+        "uptime_sn": int(time.time() - BASLANGIC_ZAMANI),
+        "ram_mb": get_ram_mb(),
+        "cache_adet": len(FUND_CACHE)
+    })
+
 @app.route('/toplu_fiyat')
 def get_toplu_fiyat():
     t0 = time.time()
@@ -570,76 +577,10 @@ HTML_PANEL = r"""<!DOCTYPE html>
     const dk = Math.floor((sn % 3600) / 60);
     const s = sn % 60;
     const pad = n => String(n).padStart(2, '0');
-    return gun > 0 ? `${gun}g ${pad(saat)}:${pad(dk)}:${pad(s)}` : `${pad(saat)}:${pad(dk)}:${pad(s)}`;
-  }
-
-  function formatDkSn(sn) {
-    const dk = Math.floor(sn / 60);
-    const s = sn % 60;
-    return `${String(dk).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-  }
-
-  function escapeHtml(str) {
-    return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-  }
-
-  setInterval(() => {
-    if (uptimeSn > 0) {
-      uptimeSn++;
-      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
-    }
-    if (aktifGeriSayimSn > 0) {
-      aktifGeriSayimSn--;
-      document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn);
-    }
-  }, 1000);
-
-  setInterval(() => {
-    piyasaDurumuGuncelle();
-    if (document.getElementById('autoLogCheck').checked) {
-      sistemDurumuYukle();
-    }
-  }, 30000);
-
-  function tefasRozetGuncelle(durum) {
-    const dot = document.getElementById('tefasDot');
-    const text = document.getElementById('tefasText');
-    const sub = document.getElementById('tefasMsgSub');
-    const last = document.getElementById('lastCheckVal');
-
-    last.textContent = durum.son_kontrol || '-';
-    sub.textContent = durum.mesaj || '';
-
-    if (durum.aktif === true) {
-      dot.className = 'dot ok';
-      text.textContent = 'TEFAS AKTİF (Çevrimiçi)';
-      text.style.color = '#10b981';
-    } else if (durum.aktif === false) {
-      dot.className = 'dot err';
-      text.textContent = 'TEFAS BAKIMDA / ERİŞİLEMİYOR';
-      text.style.color = '#ef4444';
-    } else {
-      dot.className = 'dot wait';
-      text.textContent = 'Kontrol Ediliyor...';
-    }
-  }
-
-  async function sistemDurumuYukle() {
-    try {
-      const res = await fetch('/api/sistem_durumu');
-      const data = await res.json();
-      uptimeSn = data.uptime_sn;
-      adminRequired = Boolean(data.admin_required);
-      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
-
-      const ram = data.ram_mb;
-      document.getElementById('ramVal').textContent = `${ram} MB / 512 MB`;
+    return gun > 0 ? `${gun}g${pad(saat)}:${pad(dk)}:${pad(s)}` : `${pad(saat)}:${pad(dk)}:${pad(s)}`; }  function formatDkSn(sn) { const dk = Math.floor(sn / 60); const s = sn \% 60; return `${String(dk).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }  function escapeHtml(str) { return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }  setInterval(() => { if (uptimeSn > 0) { uptimeSn++; document.getElementById('uptimeVal').textContent = formatSure(uptimeSn); } if (aktifGeriSayimSn > 0) { aktifGeriSayimSn--; document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn); } }, 1000);  setInterval(() => { piyasaDurumuGuncelle(); if (document.getElementById('autoLogCheck').checked) { sistemDurumuYukle(); } }, 30000);  function tefasRozetGuncelle(durum) { const dot = document.getElementById('tefasDot'); const text = document.getElementById('tefasText'); const sub = document.getElementById('tefasMsgSub'); const last = document.getElementById('lastCheckVal');  last.textContent = durum.son_kontrol \vert{}\vert{} '-'; sub.textContent = durum.mesaj \vert{}\vert{} '';  if (durum.aktif === true) { dot.className = 'dot ok'; text.textContent = 'TEFAS AKTİF (Çevrimiçi)'; text.style.color = '#10b981'; } else if (durum.aktif === false) { dot.className = 'dot err'; text.textContent = 'TEFAS BAKIMDA / ERİŞİLEMİYOR'; text.style.color = '#ef4444'; } else { dot.className = 'dot wait'; text.textContent = 'Kontrol Ediliyor...'; } }  async function sistemDurumuYukle() { try { const res = await fetch('/api/sistem_durumu'); const data = await res.json(); uptimeSn = data.uptime_sn; adminRequired = Boolean(data.admin_required); document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);  const ram = data.ram_mb; document.getElementById('ramVal').textContent = `${ram} MB / 512 MB`;
       const yuzde = Math.min(100, Math.round((ram / 512) * 100));
       const fill = document.getElementById('ramFill');
-      fill.style.width = `${yuzde}%`;
-      fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');
-
-      document.getElementById('cacheVal').textContent = `${data.cache_adet} Fon Kayıtlı`;
+      fill.style.width = `${yuzde}\%`; fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');  document.getElementById('cacheVal').textContent = `${data.cache_adet} Fon Kayıtlı`;
       document.getElementById('cacheSub').textContent = data.cache_adet > 0
         ? `En yakın yenileme: ${formatDkSn(data.cache_kalan_sn)}`
         : 'Önbellek şu an boş';
@@ -692,33 +633,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     alan.innerHTML = '<div class="empty-state">TEFAS verileri sorgulanıyor, lütfen bekleyin...</div>';
 
     try {
-      const res = await fetch(`/api/panel_test?kodlar=${encodeURIComponent(raw)}&force=${force ? '1' : '0'}`);
-      const data = await res.json();
-      tefasRozetGuncelle(data.tefas_durum);
-
-      const kodlar = Object.keys(data.sonuclar);
-      if (kodlar.length === 0) {
-        alan.innerHTML = '<div class="empty-state">Sonuç bulunamadı.</div>';
-        return;
-      }
-
-      const ilk = data.sonuclar[kodlar[0]];
-      const hepsiCache = kodlar.every(k => data.sonuclar[k].kaynak === 'CACHE');
-      const herhangiHata = kodlar.some(k => data.sonuclar[k].kaynak === 'HATA');
-
-      const gecerliDegisimler = kodlar.filter(k => data.sonuclar[k].fiyat > 0).map(k => data.sonuclar[k].degisim);
-      const ortDeg = gecerliDegisimler.length > 0
-        ? (gecerliDegisimler.reduce((a, b) => a + b, 0) / gecerliDegisimler.length) * 100
-        : 0;
-      const ortEl = document.getElementById('metaOrt');
-      ortEl.textContent = `${ortDeg > 0 ? '+' : ''}%${ortDeg.toFixed(2)}`;
-      ortEl.style.color = ortDeg > 0 ? '#10b981' : (ortDeg < 0 ? '#ef4444' : '#f3f4f6');
-
-      const metaStrip = document.getElementById('metaStrip');
-      metaStrip.style.display = 'flex';
-      document.getElementById('metaZaman').textContent = ilk.cekim_zamani;
-      document.getElementById('metaBulten').textContent = ilk.bulten_tarihi;
-      document.getElementById('metaSure').textContent = `${data.sure_ms} ms`;
+      const res = await fetch(`/api/panel_test?kodlar=${encodeURIComponent(raw)}&force=${force ? '1' : '0'}`); const data = await res.json(); tefasRozetGuncelle(data.tefas_durum);  const kodlar = Object.keys(data.sonuclar); if (kodlar.length === 0) { alan.innerHTML = '<div class="empty-state">Sonuç bulunamadı.</div>'; return; }  const ilk = data.sonuclar[kodlar[0]]; const hepsiCache = kodlar.every(k => data.sonuclar[k].kaynak === 'CACHE'); const herhangiHata = kodlar.some(k => data.sonuclar[k].kaynak === 'HATA');  const gecerliDegisimler = kodlar.filter(k => data.sonuclar[k].fiyat > 0).map(k => data.sonuclar[k].degisim); const ortDeg = gecerliDegisimler.length > 0 ? (gecerliDegisimler.reduce((a, b) => a + b, 0) / gecerliDegisimler.length) * 100 : 0; const ortEl = document.getElementById('metaOrt'); ortEl.textContent = `${ortDeg > 0 ? '+' : ''}%${ortDeg.toFixed(2)}`; ortEl.style.color = ortDeg > 0 ? '#10b981' : (ortDeg < 0 ? '#ef4444' : '#f3f4f6');  const metaStrip = document.getElementById('metaStrip'); metaStrip.style.display = 'flex'; document.getElementById('metaZaman').textContent = ilk.cekim_zamani; document.getElementById('metaBulten').textContent = ilk.bulten_tarihi; document.getElementById('metaSure').textContent = `${data.sure_ms} ms`;
 
       const kaynakEl = document.getElementById('metaKaynak');
       const geriWrap = document.getElementById('metaGeriSayimWrap');
@@ -756,7 +671,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
         html += `<tr>
           <td class="mono" style="font-weight:700;">${escapeHtml(k)}</td>
           <td class="mono">${d.fiyat > 0 ? d.fiyat.toFixed(6) + ' ₺' : '0.000000 ₺'}</td>
-          <td class="mono ${degCls}">${degIsaret}%${yuzde}</td>
+          <td class="mono ${degCls}">${degIsaret}\%${yuzde}</td>
           <td class="mono">${escapeHtml(d.bulten_tarihi)}</td>
           <td>${kBadge}</td>
         </tr>`;
