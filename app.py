@@ -226,7 +226,7 @@ def get_toplu_fiyat():
     sure_ms = (time.time() - t0) * 1000
     kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
     durum = "Başarılı" if any(v > 0 for v in fiyatlar.values()) else "Veri Yok / Bakım"
-    log_ekle(istemci_turu(request), f"/toplu_fiyat ({','.join(kod_listesi)})", kaynak_etiket, sure_ms, durum)
+    log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", kaynak_etiket, sure_ms, durum)
     return jsonify(fiyatlar)
 
 @app.route('/toplu_degisim')
@@ -240,7 +240,7 @@ def get_toplu_degisim():
     sure_ms = (time.time() - t0) * 1000
     kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
     durum = "Başarılı" if any(v != 0 for v in degisimler.values()) else "Veri Yok / Bakım"
-    log_ekle(istemci_turu(request), f"/toplu_degisim ({','.join(kod_listesi)})", kaynak_etiket, sure_ms, durum)
+    log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", kaynak_etiket, sure_ms, durum)
     return jsonify(degisimler)
 
 # ============================================================
@@ -257,7 +257,7 @@ def api_panel_test():
     _, _, detaylar = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = round((time.time() - t0) * 1000, 1)
     durum = "Başarılı" if any(d["fiyat"] > 0 for d in detaylar.values()) else "TEFAS Yanıt Yok"
-    log_ekle("Web Panel", f"Test ({','.join(kod_listesi)})", "Zorla Yenile" if force else "Akıllı Sorgu", sure_ms, durum)
+    log_ekle("Web Panel", "Test (" + ",".join(kod_listesi) + ")", "Zorla Yenile" if force else "Akıllı Sorgu", sure_ms, durum)
     return jsonify({
         "sonuclar": detaylar,
         "sure_ms": sure_ms,
@@ -304,7 +304,7 @@ def api_cache_temizle():
     adet = len(FUND_CACHE)
     FUND_CACHE.clear()
     gc.collect()
-    log_ekle("Web Panel", "Cache Temizle", f"{adet} fon silindi", 0.5, "Temizlendi")
+    log_ekle("Web Panel", "Cache Temizle", str(adet) + " fon silindi", 0.5, "Temizlendi")
     return jsonify({"ok": True, "silinen": adet})
 
 # ============================================================
@@ -497,7 +497,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
     <div class="search-row">
       <input type="text" id="kodInput" placeholder="Fon kodlarını virgülle yazın (Örn: AFT, GUH, KZL)" value="{{ default_funds_str }}">
       <button class="primary" onclick="fonSorgula(false)">Fiyatları Getir</button>
-      <button onclick="fonSorgula(true)">Zorla Canlı Çek</button>
+      <button class="danger" style="background:#1a2234; color:#f3f4f6; border-color:#1f2937;" onclick="fonSorgula(true)">Zorla Canlı Çek</button>
     </div>
 
     <div class="meta-strip" id="metaStrip" style="display:none;">
@@ -544,17 +544,21 @@ HTML_PANEL = r"""<!DOCTYPE html>
 </div>
 
 <script>
-  let uptimeSn = 0;
-  let aktifGeriSayimSn = 0;
-  let adminRequired = false;
-  const cacheTtlVarsayilan = {{ cache_ttl }};
+  var uptimeSn = 0;
+  var aktifGeriSayimSn = 0;
+  var adminRequired = false;
+  var cacheTtlVarsayilan = {{ cache_ttl }};
+
+  function pad2(n) {
+    return String(n).padStart(2, '0');
+  }
 
   function piyasaDurumuGuncelle() {
-    const trNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Istanbul" }));
-    const gun = trNow.getDay();
-    const saat = trNow.getHours();
-    const dot = document.getElementById('piyasaDot');
-    const text = document.getElementById('piyasaText');
+    var trNow = new Date(new Date().toLocaleString("en-US", { timeZone: "Europe/Istanbul" }));
+    var gun = trNow.getDay();
+    var saat = trNow.getHours();
+    var dot = document.getElementById('piyasaDot');
+    var text = document.getElementById('piyasaText');
 
     if (gun === 0 || gun === 6) {
       dot.className = 'dot err';
@@ -572,22 +576,91 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   function formatSure(sn) {
-    const gun = Math.floor(sn / 86400);
-    const saat = Math.floor((sn % 86400) / 3600);
-    const dk = Math.floor((sn % 3600) / 60);
-    const s = sn % 60;
-    const pad = n => String(n).padStart(2, '0');
-    return gun > 0 ? `${gun}g${pad(saat)}:${pad(dk)}:${pad(s)}` : `${pad(saat)}:${pad(dk)}:${pad(s)}`; }  function formatDkSn(sn) { const dk = Math.floor(sn / 60); const s = sn \% 60; return `${String(dk).padStart(2, '0')}:${String(s).padStart(2, '0')}`; }  function escapeHtml(str) { return String(str).replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }  setInterval(() => { if (uptimeSn > 0) { uptimeSn++; document.getElementById('uptimeVal').textContent = formatSure(uptimeSn); } if (aktifGeriSayimSn > 0) { aktifGeriSayimSn--; document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn); } }, 1000);  setInterval(() => { piyasaDurumuGuncelle(); if (document.getElementById('autoLogCheck').checked) { sistemDurumuYukle(); } }, 30000);  function tefasRozetGuncelle(durum) { const dot = document.getElementById('tefasDot'); const text = document.getElementById('tefasText'); const sub = document.getElementById('tefasMsgSub'); const last = document.getElementById('lastCheckVal');  last.textContent = durum.son_kontrol \vert{}\vert{} '-'; sub.textContent = durum.mesaj \vert{}\vert{} '';  if (durum.aktif === true) { dot.className = 'dot ok'; text.textContent = 'TEFAS AKTİF (Çevrimiçi)'; text.style.color = '#10b981'; } else if (durum.aktif === false) { dot.className = 'dot err'; text.textContent = 'TEFAS BAKIMDA / ERİŞİLEMİYOR'; text.style.color = '#ef4444'; } else { dot.className = 'dot wait'; text.textContent = 'Kontrol Ediliyor...'; } }  async function sistemDurumuYukle() { try { const res = await fetch('/api/sistem_durumu'); const data = await res.json(); uptimeSn = data.uptime_sn; adminRequired = Boolean(data.admin_required); document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);  const ram = data.ram_mb; document.getElementById('ramVal').textContent = `${ram} MB / 512 MB`;
-      const yuzde = Math.min(100, Math.round((ram / 512) * 100));
-      const fill = document.getElementById('ramFill');
-      fill.style.width = `${yuzde}\%`; fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');  document.getElementById('cacheVal').textContent = `${data.cache_adet} Fon Kayıtlı`;
+    var gun = Math.floor(sn / 86400);
+    var saat = Math.floor((sn % 86400) / 3600);
+    var dk = Math.floor((sn % 3600) / 60);
+    var s = sn % 60;
+    var zaman = pad2(saat) + ':' + pad2(dk) + ':' + pad2(s);
+    return gun > 0 ? (gun + 'g ' + zaman) : zaman;
+  }
+
+  function formatDkSn(sn) {
+    var dk = Math.floor(sn / 60);
+    var s = sn % 60;
+    return pad2(dk) + ':' + pad2(s);
+  }
+
+  function escapeHtml(str) {
+    var map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    return String(str).replace(/[&<>"']/g, function(m) { return map[m]; });
+  }
+
+  setInterval(function() {
+    if (uptimeSn > 0) {
+      uptimeSn++;
+      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
+    }
+    if (aktifGeriSayimSn > 0) {
+      aktifGeriSayimSn--;
+      document.getElementById('metaGeriSayim').textContent = formatDkSn(aktifGeriSayimSn);
+    }
+  }, 1000);
+
+  setInterval(function() {
+    piyasaDurumuGuncelle();
+    if (document.getElementById('autoLogCheck').checked) {
+      sistemDurumuYukle();
+    }
+  }, 30000);
+
+  function tefasRozetGuncelle(durum) {
+    var dot = document.getElementById('tefasDot');
+    var text = document.getElementById('tefasText');
+    var sub = document.getElementById('tefasMsgSub');
+    var last = document.getElementById('lastCheckVal');
+
+    last.textContent = durum.son_kontrol || '-';
+    sub.textContent = durum.mesaj || '';
+
+    if (durum.aktif === true) {
+      dot.className = 'dot ok';
+      text.textContent = 'TEFAS AKTİF (Çevrimiçi)';
+      text.style.color = '#10b981';
+    } else if (durum.aktif === false) {
+      dot.className = 'dot err';
+      text.textContent = 'TEFAS BAKIMDA / ERİŞİLEMİYOR';
+      text.style.color = '#ef4444';
+    } else {
+      dot.className = 'dot wait';
+      text.textContent = 'Kontrol Ediliyor...';
+    }
+  }
+
+  async function sistemDurumuYukle() {
+    try {
+      var res = await fetch('/api/sistem_durumu');
+      var data = await res.json();
+      uptimeSn = data.uptime_sn;
+      adminRequired = Boolean(data.admin_required);
+      document.getElementById('uptimeVal').textContent = formatSure(uptimeSn);
+
+      var ram = data.ram_mb;
+      document.getElementById('ramVal').textContent = ram + ' MB / 512 MB';
+      var yuzde = Math.min(100, Math.round((ram / 512) * 100));
+      var fill = document.getElementById('ramFill');
+      fill.style.width = yuzde + '%';
+      fill.style.background = yuzde > 80 ? '#ef4444' : (yuzde > 60 ? '#f59e0b' : '#10b981');
+
+      document.getElementById('cacheVal').textContent = data.cache_adet + ' Fon Kayıtlı';
       document.getElementById('cacheSub').textContent = data.cache_adet > 0
-        ? `En yakın yenileme: ${formatDkSn(data.cache_kalan_sn)}`
+        ? ('En yakın yenileme: ' + formatDkSn(data.cache_kalan_sn))
         : 'Önbellek şu an boş';
 
-      const tagsEl = document.getElementById('cacheTags');
-      tagsEl.innerHTML = (data.cache_kodlar || [])
-        .map(k => `<span class="cache-tag mono">${escapeHtml(k)}</span>`).join('');
+      var tagsEl = document.getElementById('cacheTags');
+      var kodlar = data.cache_kodlar || [];
+      tagsEl.innerHTML = kodlar.map(function(k) {
+        return '<span class="cache-tag mono">' + escapeHtml(k) + '</span>';
+      }).join('');
 
       tefasRozetGuncelle(data.tefas_durum);
       loglariCiz(data.loglar);
@@ -597,24 +670,23 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   function loglariCiz(loglar) {
-    const alan = document.getElementById('logAlani');
+    var alan = document.getElementById('logAlani');
     if (!loglar || loglar.length === 0) {
       alan.innerHTML = '<div class="empty-state">Henüz kaydedilmiş istek yok.</div>';
       return;
     }
-    let html = `<table><thead><tr>
-      <th>Saat</th><th>Kaynak</th><th>İşlem / Fonlar</th><th>Mod</th><th>Süre</th><th>Durum</th>
-    </tr></thead><tbody>`;
-    for (const l of loglar) {
-      const badgeCls = l.durum.includes('Başarılı') || l.durum.includes('Temizlendi') ? 'live' : 'err';
-      html += `<tr>
-        <td class="mono">${escapeHtml(l.zaman)}</td>
-        <td>${escapeHtml(l.kaynak)}</td>
-        <td class="mono">${escapeHtml(l.endpoint)}</td>
-        <td>${escapeHtml(l.detay)}</td>
-        <td class="mono">${l.sure_ms} ms</td>
-        <td><span class="badge ${badgeCls}">${escapeHtml(l.durum)}</span></td>
-      </tr>`;
+    var html = '<table><thead><tr><th>Saat</th><th>Kaynak</th><th>İşlem / Fonlar</th><th>Mod</th><th>Süre</th><th>Durum</th></tr></thead><tbody>';
+    for (var i = 0; i < loglar.length; i++) {
+      var l = loglar[i];
+      var badgeCls = (l.durum.indexOf('Başarılı') !== -1 || l.durum.indexOf('Temizlendi') !== -1) ? 'live' : 'err';
+      html += '<tr>' +
+        '<td class="mono">' + escapeHtml(l.zaman) + '</td>' +
+        '<td>' + escapeHtml(l.kaynak) + '</td>' +
+        '<td class="mono">' + escapeHtml(l.endpoint) + '</td>' +
+        '<td>' + escapeHtml(l.detay) + '</td>' +
+        '<td class="mono">' + l.sure_ms + ' ms</td>' +
+        '<td><span class="badge ' + badgeCls + '">' + escapeHtml(l.durum) + '</span></td>' +
+        '</tr>';
     }
     html += '</tbody></table>';
     alan.innerHTML = html;
@@ -626,17 +698,50 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   async function fonSorgula(force) {
-    const raw = document.getElementById('kodInput').value.trim();
+    var raw = document.getElementById('kodInput').value.trim();
     if (!raw) return;
 
-    const alan = document.getElementById('sonucAlani');
+    var alan = document.getElementById('sonucAlani');
     alan.innerHTML = '<div class="empty-state">TEFAS verileri sorgulanıyor, lütfen bekleyin...</div>';
 
     try {
-      const res = await fetch(`/api/panel_test?kodlar=${encodeURIComponent(raw)}&force=${force ? '1' : '0'}`); const data = await res.json(); tefasRozetGuncelle(data.tefas_durum);  const kodlar = Object.keys(data.sonuclar); if (kodlar.length === 0) { alan.innerHTML = '<div class="empty-state">Sonuç bulunamadı.</div>'; return; }  const ilk = data.sonuclar[kodlar[0]]; const hepsiCache = kodlar.every(k => data.sonuclar[k].kaynak === 'CACHE'); const herhangiHata = kodlar.some(k => data.sonuclar[k].kaynak === 'HATA');  const gecerliDegisimler = kodlar.filter(k => data.sonuclar[k].fiyat > 0).map(k => data.sonuclar[k].degisim); const ortDeg = gecerliDegisimler.length > 0 ? (gecerliDegisimler.reduce((a, b) => a + b, 0) / gecerliDegisimler.length) * 100 : 0; const ortEl = document.getElementById('metaOrt'); ortEl.textContent = `${ortDeg > 0 ? '+' : ''}%${ortDeg.toFixed(2)}`; ortEl.style.color = ortDeg > 0 ? '#10b981' : (ortDeg < 0 ? '#ef4444' : '#f3f4f6');  const metaStrip = document.getElementById('metaStrip'); metaStrip.style.display = 'flex'; document.getElementById('metaZaman').textContent = ilk.cekim_zamani; document.getElementById('metaBulten').textContent = ilk.bulten_tarihi; document.getElementById('metaSure').textContent = `${data.sure_ms} ms`;
+      var url = '/api/panel_test?kodlar=' + encodeURIComponent(raw) + '&force=' + (force ? '1' : '0');
+      var res = await fetch(url);
+      var data = await res.json();
+      tefasRozetGuncelle(data.tefas_durum);
 
-      const kaynakEl = document.getElementById('metaKaynak');
-      const geriWrap = document.getElementById('metaGeriSayimWrap');
+      var kodlar = Object.keys(data.sonuclar);
+      if (kodlar.length === 0) {
+        alan.innerHTML = '<div class="empty-state">Sonuç bulunamadı.</div>';
+        return;
+      }
+
+      var ilk = data.sonuclar[kodlar[0]];
+      var hepsiCache = kodlar.every(function(k) { return data.sonuclar[k].kaynak === 'CACHE'; });
+      var herhangiHata = kodlar.some(function(k) { return data.sonuclar[k].kaynak === 'HATA'; });
+
+      var gecerliDegisimler = kodlar
+        .filter(function(k) { return data.sonuclar[k].fiyat > 0; })
+        .map(function(k) { return data.sonuclar[k].degisim; });
+
+      var ortDeg = 0;
+      if (gecerliDegisimler.length > 0) {
+        var toplam = gecerliDegisimler.reduce(function(a, b) { return a + b; }, 0);
+        ortDeg = (toplam / gecerliDegisimler.length) * 100;
+      }
+
+      var ortEl = document.getElementById('metaOrt');
+      ortEl.textContent = (ortDeg > 0 ? '+' : '') + '%' + ortDeg.toFixed(2);
+      ortEl.style.color = ortDeg > 0 ? '#10b981' : (ortDeg < 0 ? '#ef4444' : '#f3f4f6');
+
+      var metaStrip = document.getElementById('metaStrip');
+      metaStrip.style.display = 'flex';
+      document.getElementById('metaZaman').textContent = ilk.cekim_zamani;
+      document.getElementById('metaBulten').textContent = ilk.bulten_tarihi;
+      document.getElementById('metaSure').textContent = data.sure_ms + ' ms';
+
+      var kaynakEl = document.getElementById('metaKaynak');
+      var geriWrap = document.getElementById('metaGeriSayimWrap');
 
       if (herhangiHata) {
         kaynakEl.innerHTML = '<span class="badge err">TEFAS Yanıt Vermedi (Bakım / Hata)</span>';
@@ -644,7 +749,8 @@ HTML_PANEL = r"""<!DOCTYPE html>
         aktifGeriSayimSn = 0;
       } else if (hepsiCache) {
         kaynakEl.innerHTML = '<span class="badge cache">Önbellekten (Cache)</span>';
-        const minKalan = Math.min(...kodlar.map(k => data.sonuclar[k].kalan_sn));
+        var kalanlar = kodlar.map(function(k) { return data.sonuclar[k].kalan_sn; });
+        var minKalan = Math.min.apply(null, kalanlar);
         aktifGeriSayimSn = minKalan;
         document.getElementById('metaGeriSayim').textContent = formatDkSn(minKalan);
         geriWrap.style.display = 'inline';
@@ -655,26 +761,26 @@ HTML_PANEL = r"""<!DOCTYPE html>
         geriWrap.style.display = 'inline';
       }
 
-      let html = `<table><thead><tr>
-        <th>Fon Kodu</th><th>Güncel Fiyat (₺)</th><th>Günlük Değişim</th><th>Bülten Tarihi</th><th>Kaynak</th>
-      </tr></thead><tbody>`;
+      var html = '<table><thead><tr><th>Fon Kodu</th><th>Güncel Fiyat (₺)</th><th>Günlük Değişim</th><th>Bülten Tarihi</th><th>Kaynak</th></tr></thead><tbody>';
 
-      for (const k of kodlar) {
-        const d = data.sonuclar[k];
-        const yuzde = (d.degisim * 100).toFixed(2);
-        const degCls = d.degisim > 0 ? 'pos' : (d.degisim < 0 ? 'neg' : '');
-        const degIsaret = d.degisim > 0 ? '+' : '';
-        const kBadge = d.kaynak === 'CACHE'
+      for (var i = 0; i < kodlar.length; i++) {
+        var k = kodlar[i];
+        var d = data.sonuclar[k];
+        var yuzde = (d.degisim * 100).toFixed(2);
+        var degCls = d.degisim > 0 ? 'pos' : (d.degisim < 0 ? 'neg' : '');
+        var degIsaret = d.degisim > 0 ? '+' : '';
+        var kBadge = d.kaynak === 'CACHE'
           ? '<span class="badge cache">Cache</span>'
           : (d.kaynak === 'CANLI' ? '<span class="badge live">Canlı</span>' : '<span class="badge err">Yok / Bakım</span>');
+        var fiyatStr = d.fiyat > 0 ? (d.fiyat.toFixed(6) + ' ₺') : '0.000000 ₺';
 
-        html += `<tr>
-          <td class="mono" style="font-weight:700;">${escapeHtml(k)}</td>
-          <td class="mono">${d.fiyat > 0 ? d.fiyat.toFixed(6) + ' ₺' : '0.000000 ₺'}</td>
-          <td class="mono ${degCls}">${degIsaret}\%${yuzde}</td>
-          <td class="mono">${escapeHtml(d.bulten_tarihi)}</td>
-          <td>${kBadge}</td>
-        </tr>`;
+        html += '<tr>' +
+          '<td class="mono" style="font-weight:700;">' + escapeHtml(k) + '</td>' +
+          '<td class="mono">' + fiyatStr + '</td>' +
+          '<td class="mono ' + degCls + '">' + degIsaret + '%' + yuzde + '</td>' +
+          '<td class="mono">' + escapeHtml(d.bulten_tarihi) + '</td>' +
+          '<td>' + kBadge + '</td>' +
+          '</tr>';
       }
       html += '</tbody></table>';
       alan.innerHTML = html;
@@ -686,15 +792,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   async function cacheTemizle() {
-    let token = "";
+    var token = "";
     if (adminRequired) {
       token = prompt("Yönetici şifresini (ADMIN_TOKEN) girin:");
       if (token === null) return;
     }
-    const res = await fetch('/api/cache_temizle', {
+    var res = await fetch('/api/cache_temizle', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Admin-Token': token },
-      body: JSON.stringify({ token })
+      body: JSON.stringify({ token: token })
     });
     if (!res.ok) {
       alert("Yetkisiz işlem: Şifre hatalı.");
@@ -706,15 +812,15 @@ HTML_PANEL = r"""<!DOCTYPE html>
   }
 
   function endpointKopyala() {
-    const raw = document.getElementById('kodInput').value.trim().toUpperCase() || '{{ default_funds_str }}';
-    const url = `${window.location.origin}/toplu_fiyat?kodlar=${encodeURIComponent(raw)}`;
+    var raw = document.getElementById('kodInput').value.trim().toUpperCase() || '{{ default_funds_str }}';
+    var url = window.location.origin + '/toplu_fiyat?kodlar=' + encodeURIComponent(raw);
     navigator.clipboard.writeText(url);
-    const btn = document.getElementById('copyBtn');
+    var btn = document.getElementById('copyBtn');
     btn.textContent = 'Kopyalandı!';
-    setTimeout(() => { btn.textContent = 'Test JSON Linkini Kopyala'; }, 2000);
+    setTimeout(function() { btn.textContent = 'Test JSON Linkini Kopyala'; }, 2000);
   }
 
-  document.getElementById('kodInput').addEventListener('keydown', e => {
+  document.getElementById('kodInput').addEventListener('keydown', function(e) {
     if (e.key === 'Enter') fonSorgula(false);
   });
 
