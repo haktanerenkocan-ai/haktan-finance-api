@@ -1,12 +1,12 @@
 # TEFAS Sheets Bridge *(TEFAS E-Tablolar Köprüsü)*
 
-![Version](https://img.shields.io/badge/version-v6.0.3-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-v6.1.0-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
 ![pytefas](https://img.shields.io/badge/Data-pytefas-f59e0b?style=flat-square)
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
 ![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
 
-**Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu portföy takibi yapanlar için geliştirilmiş; **pytefas** altyapısını kullanarak TEFAS verilerini düşük bellek tüketimi, akıllı önbellek (cache) ve gömülü canlı izleme paneliyle sunan açık kaynak Python/Flask veri köprüsü.
+**Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu portföy takibi yapanlar için geliştirilmiş; **pytefas** altyapısını kullanarak **YAT**, **EMK** ve **BYF** türlerindeki TEFAS verilerini düşük bellek tüketimi, akıllı önbellek (cache) ve gömülü canlı izleme paneliyle sunan açık kaynak Python/Flask veri köprüsü.
 
 [![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/haktanerenkocan-ai/tefas-sheets-bridge)
 
@@ -17,9 +17,9 @@
 Google E-Tablolar, standart `IMPORTXML` veya `IMPORTHTML` formülleriyle TEFAS'ın dinamik JSON altyapısından doğrudan fiyat çekemez. TEFAS sunucularına arka arkaya yapılan doğrudan istekler ise hız sınırına (rate-limit) takılır veya zaman aşımı hatası verir.
 
 **TEFAS Sheets Bridge** bu sorunu üç katmanlı bir yapıyla çözer:
-1. **Veri Çekme (`pytefas`):** TEFAS'ın resmi JSON API uçlarına bağlanarak yatırım fonlarının (`YAT`) güncel birim fiyatlarını ve son iki iş günü arasındaki değişim oranlarını çeker.
-2. **Çift Katmanlı Akıllı Önbellek (`Flask RAM Cache + Apps Script Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur. Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve olası sunucu uyanma gecikmelerine karşı **24 saatlik yedek kalkan önbellek** bulunur.
-3. **Google Sheets Entegrasyonu (`apps_script.js`):** Tek bir formülle tablonuzdaki tüm fon kodlarını toplu halde sunucuya gönderir ve gelen fiyatları hücrelerinize otomatik dağıtır.
+1. **Çok Türlü Veri Çekme (`pytefas`):** TEFAS'ın resmi JSON API uçlarına bağlanarak yatırım fonlarının (`YAT`), emeklilik fonlarının (`EMK`) ve borsa yatırım fonlarının (`BYF`) son 15 günlük bültenlerinden güncel birim fiyatlarını ve son iki iş günü arasındaki değişim oranlarını çeker.
+2. **Çift Katmanlı Akıllı Önbellek (`Flask RAM Cache + Apps Script Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur. Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve TEFAS kesintilerine (`HTTP 503`) karşı **24 saatlik yedek kalkan önbellek** bulunur.
+3. **Satır Hizalı Google Sheets Entegrasyonu (`apps_script.js`):** Tek bir formülle tablonuzdaki tüm fon kodlarını toplu halde sunucuya gönderir; aradaki boş hücreleri koruyarak satır kayması yaşatmadan fiyatları hücrelerinize dağıtır.
 
 ---
 
@@ -30,7 +30,7 @@ Finansal takip araçlarında kullanıcı güvenliği en temel önceliktir. Bu pr
 - **%100 Açık Kaynak Kod:** Sunucu tarafı (`app.py`) ve Google E-Tablolar tarafı (`apps_script.js`) dahil tüm kaynak kodları bu depoda satır satır incelemeye açıktır.
 - **İndirilebilir Dosya / Virüs Riski Yok:** Bilgisayarınıza veya telefonunuza herhangi bir `.exe`, `.bat` ya da kurulum dosyası indirilmez. Sistem yalnızca kendi bulut hesabınızda çalışan Python ve Google Apps Script metinlerinden oluşur.
 - **Sıfır Veri Toplama (Zero Data Collection):** Kurulumu kendi Render hesabınızda yaptığınız için tüm veri trafiği yalnızca **sizin Google E-Tablonuz ile sizin sunucunuz** arasında gerçekleşir. Portföy miktarlarınız, fon dağılımınız veya kişisel bilgileriniz hiçbir veri tabanına kaydedilmez ve geliştiriciye iletilmez.
-- **Minimum İzin Kapsamı:** `apps_script.js` kodu yalnızca yapıştırdığınız aktif E-Tablo dosyasındaki hücreleri okuma/yazma ve belirlediğiniz API adresine istek gönderme izni kullanır; Google Drive'daki diğer dosyalarınıza veya e-postalarınıza erişmez. *(Ayrıntılar için [`SECURITY.md`](SECURITY.md) dosyasına göz atabilirsiniz.)*
+- **Opsiyonel Tam Erişim Kilidi (`ADMIN_TOKEN`):** Sunucu adresinizi başkalarıyla paylaşıyorsanız, tek bir ortam değişkeniyle hem web kontrol panelini (canlı loglar dahil) hem de tüm veri API uç noktalarını şifre koruması altına alabilirsiniz. *(Ayrıntılar için [`SECURITY.md`](SECURITY.md) dosyasına göz atabilirsiniz.)*
 
 ---
 
@@ -43,7 +43,7 @@ flowchart LR
     WEB["Tarayıcı / Web Panel<br/>(/)"] -->|"Canlı Test & Log"| API
     API --> CACHE{"Fon Bazlı RAM Cache<br/>(TTL: 15 Dk)"}
     CACHE -->|"Cache Hit (~1 ms)"| API
-    CACHE -->|"Cache Miss"| PYTEFAS["pytefas Crawler"]
+    CACHE -->|"Cache Miss"| PYTEFAS["pytefas Crawler<br/>(YAT / EMK / BYF)"]
     PYTEFAS --> TEFAS["TEFAS Resmi API"]
 ```
 
@@ -58,22 +58,24 @@ flowchart LR
 ### Adım 2: Google E-Tablonuza Kodu Ekleyin ve Özelleştirin
 1. Google E-Tablonuzu açın ve üst menüden **Uzantılar > Apps Komut Dosyası (Apps Script)** yolunu izleyin.
 2. Açılan editördeki mevcut kodları silin ve bu depodaki [`apps_script.js`](apps_script.js) dosyasının içeriğini yapıştırın.
-3. Kodun en üstündeki `CONFIG` bölümünden kendi sunucu adresinizi yazın; isterseniz üst menü adını (`MENU_NAME`) ve yenileme hücresini (`REFRESH_CELL`) de kendi tablonuza göre değiştirin:
+3. Kodun en üstündeki `CONFIG` bölümünden kendi sunucu adresinizi yazın; sunucuda `ADMIN_TOKEN` tanımladıysanız `API_KEY` alanını doldurun:
    ```javascript
    var CONFIG = {
      API_URL: "[https://SENIN-RENDER-SERVISIN.onrender.com/](https://SENIN-RENDER-SERVISIN.onrender.com/)",
-     MENU_NAME: "📊 TEFAS Köprüsü", // Üst menüde görünecek isim (Örn: "Portföy Takip")
-     REFRESH_CELL: "Y1",            // Fiyat yenilemeyi tetikleyen boş hücre (Örn: "Y1", "Z1")
+     API_KEY: "",                   // Sunucuda ADMIN_TOKEN tanımladıysanız aynı anahtarı buraya yazın
+     SHEET_NAME: "",                // Yenilenecek sayfa adı (Örn: "Portföy" - Boş bırakılırsa ilk sayfayı günceller)
+     MENU_NAME: "📊 TEFAS Köprüsü", // Üst menüde görünecek isim
+     REFRESH_CELL: "Y1",            // Fiyat yenilemeyi tetikleyen boş hücre (Örn: Y1, Z1)
      // ...
    };
    ```
 4. Kodu kaydedin (`Ctrl+S`) ve **Google E-Tablonuzun sayfasını yenileyin (`F5`).**
 5. Sayfa yüklendikten birkaç saniye sonra üst menü çubuğunda seçtiğiniz isimle (**`📊 TEFAS Köprüsü`**) yeni bir menü oluşacaktır. Bu menünün altında iki komut yer alır:
-   - **`🔄 Fiyatları Yenile`:** Tablodaki tüm fon fiyatlarını ve değişim oranlarını anında günceller.
+   - **`🔄 Fiyatları Yenile`:** Hedef sayfadaki yenileme hücresini tetikleyerek tüm fon fiyatlarını ve değişim oranlarını günceller.
    - **`⚡ Sunucuyu Uyandır`:** Sunucunuzun o an aktif olup olmadığını kontrol eder ve sağ alt köşede durum bildirimi gösterir.
 
 ### Adım 3: Tablonuzda Formülü Kullanın
-Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk hücreye aşağıdaki formülü girin:
+Tablonuzda fon kodlarını tek bir sütuna alt alta yazın (arada boş satır bıraksanız bile satır kayması yaşanmaz) ve yan sütundaki ilk hücreye aşağıdaki formülü girin:
 
 | Hücre | A (Fon Kodu) | B (Adet / Lot) | C (Güncel Fiyat ₺) | D (Günlük Değişim) | E (Toplam Değer ₺) |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -84,9 +86,10 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
 | **5** | `GTL` | `5000` | *(Otomatik dolar)* | *(Otomatik dolar)* | `=B5*C5` |
 
 - **Formül Parametreleri:**
-  - `A2:A5`: Fon kodlarınızın bulunduğu hücre aralığıdır. Alt satırlara tekrar formül yazmanıza gerek yoktur; tek formül tüm aralığı otomatik doldurur.
+  - `A2:A5`: Fon kodlarınızın bulunduğu hücre aralığıdır. Tek formül tüm aralığı otomatik doldurur.
   - `"fiyat"` / `"degisim"`: Birim fiyat için `"fiyat"`, günlük yüzdesel değişim için `"degisim"` yazılır.
   - `$Y$1`: `CONFIG.REFRESH_CELL` ayarında belirttiğiniz boş tetikleyici hücresidir.
+  - Hatalı veya TEFAS'ta bulunmayan bir fon kodu girilirse hücrede `0` yerine açıkça **`KOD YOK`** uyarısı görünür.
 
 ---
 
@@ -96,11 +99,11 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
    Render'ın ücretsiz sunucuları 15 dakika istek almazsa uyku moduna geçer ve tekrar uyanması 40–50 saniye sürdüğü için Google Sheets ilk istekte zaman aşımı (`Hata!`) verebilir.
    - **Nasıl yapılır?** Apps Script ekranında sol menüden **Tetikleyiciler (Saat ikonu) > Tetikleyici Ekle** yolunu izleyin; fonksiyon olarak **`apiUyandir`**, etkinlik kaynağı olarak **Zamana dayalı**, tür olarak **Dakika sayacı** ve aralık olarak **Her 10 dakikada bir** seçip kaydedin. *(Kod gece 02:00–08:00 arası otomatik uyku tasarrufu yapar).*
 2. **Saatlik Otomatik Fiyat Güncelleme (`otomatikYenile`) — İsteğe Bağlı:**
-   Fiyatların siz menüden butona basmadan gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz. *(Bu fonksiyon da gece 02:00–08:00 arası uyku tasarrufu modundadır).*
+   Fiyatların gün içinde otomatik güncellenmesini istiyorsanız, aynı tetikleyiciler menüsünden **`otomatikYenile`** fonksiyonunu **Saat sayacı > Her saat başı** olarak ekleyebilirsiniz. Birden fazla sekmeniz varsa `CONFIG.SHEET_NAME` alanına hedef sayfa adını yazmanız önerilir.
 3. **Tek Formülle Toplu Sorgulama Yapın:**
-   Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A10; ...)`) verin. Bu sayede 10 fon için 10 ayrı istek yerine **tek bir istek** atılır.
-4. **Panel Güvenliği (`ADMIN_TOKEN`):**
-   Render panelinizin adresini başkalarıyla paylaşıyorsanız, Render **Environment** sekmesinden `ADMIN_TOKEN` değişkenine bir şifre tanımlayın.
+   Her fon için ayrı ayrı `=FON_TOPLU_CEK(A2; ...)` yazmak yerine tüm listeyi tek aralıkta (`=FON_TOPLU_CEK(A2:A15; ...)`) verin. Tek istekte en fazla **50 fon kodu** sorgulanabilir.
+4. **Tam Erişim Kilidi (`ADMIN_TOKEN`):**
+   Render panelinizin adresini başkalarıyla paylaşıyorsanız, Render **Environment** sekmesinden `ADMIN_TOKEN` değişkenine güçlü bir şifre tanımlayın ve aynı şifreyi `apps_script.js` içindeki `CONFIG.API_KEY` alanına ekleyin.
 
 ---
 
@@ -109,15 +112,17 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın ve yan sütundaki ilk
 **1. Google Apps Script çalıştırırken neden "Bu uygulama Google tarafından doğrulanmadı" uyarısı veriyor?**
 Çünkü kodu kendi Google hesabınızın içinde özel bir script olarak oluşturuyorsunuz ve harici bir mağazaya yüklemiyorsunuz. Bu standart bir güvenlik adımıdır; **Gelişmiş > Projeye Git (güvenli değil) > İzin Ver** adımlarıyla yalnızca kendi hesabınıza kendi kodunuzu çalıştırma izni vermiş olursunuz.
 
-**2. Hafta sonu veya resmi tatillerde fiyatlar neden değişmiyor?**
-TEFAS yalnızca iş günlerinde yeni bülten fiyatı yayınlar. Hafta sonu ve tatil günlerinde sistem son açıklanan iş günü fiyatını korur; web kontrol paneli de durumu otomatik olarak *"Hafta Sonu (Piyasa Kapalı)"* şeklinde gösterir.
+**2. Hafta sonu veya uzun bayram tatillerinde fiyatlar neden değişmiyor?**
+TEFAS yalnızca iş günlerinde yeni bülten fiyatı yayınlar. Sistem son 15 günlük bülten penceresini tarayarak tatil dönüşlerinde dahi en son iki iş günü arasındaki değişimi doğru hesaplar; tatil günlerinde ise son açıklanan bülten fiyatını korur.
 
-**3. Render ücretsiz plan kotası biter mi?**
-Render ücretsiz web servisleri aylık **750 saat** kullanım hakkı verir (bir ay 720–744 saattir). Tek bir servis çalıştırdığınız sürece ay boyunca kesintisiz ve tamamen ücretsiz kullanabilirsiniz.
+**3. TEFAS sitesi bakıma girdiğinde tablomdaki değerler sıfırlanır mı?**
+Hayır. TEFAS erişilemediğinde sunucu `HTTP 503` yanıtı döner; Google Apps Script bu durumu geçerli veri sanıp sıfır yazmak yerine 24 saatlik yedek önbellekteki son sağlam fiyatları göstermeye devam eder.
 
 ---
 
 ## Harici Projelerde Kullanım (Python / JavaScript / cURL)
+
+*(Sunucuda `ADMIN_TOKEN` aktifse isteklere `X-Api-Key: SIFRENIZ` başlığını ekleyin.)*
 
 **Terminal (cURL):**
 ```bash
@@ -150,7 +155,10 @@ fetch("[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL]
 | `APP_SUBTITLE` | `Açık Kaynak TEFAS Veri Köprüsü...` | Panel alt açıklaması |
 | `DEFAULT_FUNDS` | `AFT,GUH,KZL,GTL,AK3` | Panelde tek tıkla test edilecek örnek fon sepeti |
 | `CACHE_TTL_SEC` | `900` | Önbellek geçerlilik süresi (saniye cinsinden) |
-| `ADMIN_TOKEN` | *(Boş)* | Doldurulursa önbellek temizleme işlemi için şifre ister |
+| `ADMIN_TOKEN` | *(Boş)* | Doldurulursa paneli ve tüm veri API uç noktalarını şifreler |
+| `MAX_FUNDS_PER_REQUEST` | `50` | Tek bir API isteğinde kabul edilen maksimum fon kodu sayısı |
+| `RATE_LIMIT_PER_MIN` | `60` | IP adresi başına dakikadaki maksimum istek sınırı |
+| `LOOKBACK_DAYS` | `15` | TEFAS bülten geçmişi tarama aralığı (gün cinsinden) |
 
 ---
 
@@ -159,12 +167,12 @@ fetch("[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL]
 | Metod | Uç Nokta | Parametreler | Açıklama |
 | :--- | :--- | :--- | :--- |
 | `GET` | `/` | — | Canlı Kontrol Merkezi ve Fon Test Laboratuvarı (HTML) |
-| `GET` | `/health` | — | Sunucu çalışma durumu, uptime ve bellek özeti (JSON) |
-| `GET` | `/toplu_fiyat` | `kodlar` (virgülle ayrılmış) | İstenen fonların en güncel birim fiyatlarını JSON döner |
+| `GET` | `/health` | — | Sunucu çalışma durumu, sürüm ve uptime özeti (JSON) |
+| `GET` | `/toplu_fiyat` | `kodlar` (virgülle ayrılmış) | İstenen fonların en güncel birim fiyatlarını JSON döner (`503` hata korumalı) |
 | `GET` | `/toplu_degisim` | `kodlar` (virgülle ayrılmış) | İstenen fonların son iki iş günü arasındaki değişim oranını döner |
 | `GET` | `/api/panel_test` | `kodlar`, `force` (`0` veya `1`) | Panel arayüzü için fiyat, değişim, bülten tarihi ve cache süresini döner |
 | `GET` | `/api/sistem_durumu` | — | Uptime, RAM kullanımı, önbellek havuzu ve son 12 log kaydını döner |
-| `POST` | `/api/cache_temizle` | JSON Gövdesi (`token`) veya `X-Admin-Token` *(İsteğe bağlı)* | Sunucu RAM önbelleğini sıfırlar |
+| `POST` | `/api/cache_temizle` | `X-Api-Key` veya JSON (`token`) | Sunucu RAM önbelleğini sıfırlar |
 
 ---
 
