@@ -29,7 +29,7 @@ var CONFIG = {
 function getAuthHeaders() {
   var headers = {};
   if (CONFIG.API_KEY && String(CONFIG.API_KEY).trim() !== "") {
-    headers["X-Api-Key"] = String(CONFIG.API_KEY).trim();
+    headers["X-Api-Key"] = encodeURIComponent(String(CONFIG.API_KEY).trim());
   }
   return headers;
 }
