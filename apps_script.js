@@ -1,5 +1,5 @@
 /**
- * TEFAS Sheets Bridge - Google Apps Script Entegrasyonu (v6.1.0)
+ * TEFAS Sheets Bridge - Google Apps Script Entegrasyonu (v6.1.1)
  * Geliştirici: Haktan Eren Koçan (haktanerenkocan@gmail.com)
  * Lisans: MIT
  *
@@ -21,7 +21,7 @@ var CONFIG = {
   MAX_RETRIES: 3,
   BASE_RETRY_DELAY: 1000,
   FRESH_CACHE_SEC: 900,          // 15 dakika taze önbellek
-  BACKUP_CACHE_SEC: 86400,       // 24 saat yedek kalkan önbellek
+  BACKUP_CACHE_SEC: 21600,       // 6 saat yedek kalkan önbellek (Google CacheService maksimum sınırı)
   SLEEP_START_HOUR: 2,           // Gece 02:00 - 08:00 arası otomatik uyku tasarrufu
   SLEEP_END_HOUR: 8
 };
@@ -95,11 +95,14 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
   var endpoint = tip === "fiyat" ? "toplu_fiyat" : "toplu_degisim";
   var kodlarString = benzersizKodlar.join(",");
   var baseUrl = CONFIG.API_URL.replace(/\/+$/, "") + "/";
-  var url = baseUrl + endpoint + "?kodlar=" + encodeURIComponent(kodlarString);
 
   var refreshTag = (refresh !== undefined && refresh !== null && String(refresh).trim() !== "")
     ? String(refresh).trim()
     : "0";
+
+  // Elle "Fiyatları Yenile" basıldığında sunucu önbelleği de atlanır (force=1)
+  var isForceRefresh = refreshTag.indexOf("FORCE_") === 0;
+  var url = baseUrl + endpoint + "?kodlar=" + encodeURIComponent(kodlarString) + (isForceRefresh ? "&force=1" : "");
 
   var rawFreshKey = "FRESH_" + endpoint + "_" + refreshTag + "_" + kodlarString;
   var cacheKey = rawFreshKey.length > 200 ? "FRESH_" + md5Hex(rawFreshKey) : rawFreshKey;
@@ -109,7 +112,6 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
 
   var cache = CacheService.getScriptCache();
 
-  // Y1 değeri değişmediği sürece 15 dakikalık taze önbellekten hızlı yanıt ver
   var cachedData = cache.get(cacheKey);
   if (cachedData) {
     return mapSonuc(JSON.parse(cachedData));
@@ -161,6 +163,7 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
 
 /**
  * Hedef sayfadaki tetikleyici hücreyi güncelleyerek tüm fiyatları tazeler.
+ * Menüden elle çalıştırıldığında sunucu cache'ini de atlar (FORCE_).
  */
 function otomatikYenile(e) {
   if (e) {
@@ -176,11 +179,13 @@ function otomatikYenile(e) {
     sheet = ss.getActiveSheet();
   }
 
-  sheet.getRange(CONFIG.REFRESH_CELL).setValue(new Date());
+  var damga = new Date().toISOString();
+  var hucreDegeri = e ? damga : ("FORCE_" + damga);
+  sheet.getRange(CONFIG.REFRESH_CELL).setValue(hucreDegeri);
 
   if (!e) {
     ss.toast(
-      "Fiyat yenileme tetiklendi (" + sheet.getName() + "!" + CONFIG.REFRESH_CELL + ").",
+      "Canlı fiyat yenileme tetiklendi (" + sheet.getName() + "!" + CONFIG.REFRESH_CELL + ").",
       CONFIG.MENU_NAME,
       3
     );
