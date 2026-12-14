@@ -13,7 +13,7 @@ tefas_crawler = Crawler()
 # ============================================================
 # ORTAM DEĞİŞKENLERİ & YAPILANDIRMA (HERKES KENDİNE GÖRE AYARLAYABİLİR)
 # ============================================================
-APP_VERSION = "v6.1.0"
+APP_VERSION = "v6.1.1"
 APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
 APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
 DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
@@ -94,7 +94,6 @@ def check_rate_limit(req):
     simdi = time.time()
     pencere = 60.0
 
-    # Bellek şişmesini önlemek için eski kayıtları temizle
     if len(RATE_LIMIT_BUCKETS) > 500:
         silinecekler = [k for k, v in RATE_LIMIT_BUCKETS.items() if not v or (simdi - v[-1] > pencere)]
         for k in silinecekler:
@@ -182,16 +181,16 @@ def get_pytefas_data(kodlar, force_refresh=False):
     bitis = bugun.strftime("%Y-%m-%d")
 
     kalan_kodlar = set(eksik_kodlar)
-    en_az_bir_basarili_cekim = False
+    basarisiz_turler = []
 
-    # Önce YAT (en yaygın), bulunamayan kod kalırsa EMK ve BYF taranır
+    # Önce YAT (en yaygın), bulunamayan kod kalırsa EMK ve BYF taranır.
+    # Herhangi bir türde sorgu başarısız olursa kalan kodlara yanlışlıkla "KOD YOK" denmez.
     for fon_turu in ("YAT", "EMK", "BYF"):
         if not kalan_kodlar:
             break
         try:
             df = tefas_crawler.fetch(start=baslangic, end=bitis, kind=fon_turu)
             if df is not None and not df.empty:
-                en_az_bir_basarili_cekim = True
                 df = df.sort_values(by="date", ascending=True)
 
                 bulunanlar = set()
@@ -234,15 +233,20 @@ def get_pytefas_data(kodlar, force_refresh=False):
                 kalan_kodlar -= bulunanlar
                 del df
                 gc.collect()
+            else:
+                basarisiz_turler.append(fon_turu)
         except Exception as e:
             print(f"pytefas Hatası ({fon_turu}): {str(e)}")
+            basarisiz_turler.append(fon_turu)
             gc.collect()
 
-    # TEFAS hiç yanıt vermediyse (kesinti/bakım) 503 sinyali dön; cache bozulmasın
-    if not en_az_bir_basarili_cekim:
+    # Kalan kodlar varken türlerden en az biri hata verdiyse (kısmi veya tam kesinti),
+    # yanlış "KOD YOK" yazmamak için TEFAS_HATA (503) döndürülür.
+    if kalan_kodlar and basarisiz_turler:
+        hata_detay = ", ".join(basarisiz_turler)
         TEFAS_DURUM = {
             "aktif": False,
-            "mesaj": "TEFAS erişilemiyor (Planlı bakım veya bağlantı kesintisi).",
+            "mesaj": f"TEFAS kısmi/tam kesinti ({hata_detay} yanıt vermedi).",
             "son_kontrol": zaman_etiketi
         }
         for kod in kalan_kodlar:
@@ -263,7 +267,7 @@ def get_pytefas_data(kodlar, force_refresh=False):
         "son_kontrol": zaman_etiketi
     }
 
-    # TEFAS ayakta ama bazı kodlar hiçbir türde yoksa açıkça "KOD YOK" dön (cache'e yazma)
+    # Tüm türler hatasız sorgulandığı halde bulunamayan kodlar gerçekten yoktur
     for kod in kalan_kodlar:
         sonuclar_fiyat[kod] = "KOD YOK"
         sonuclar_degisim[kod] = "KOD YOK"
@@ -307,6 +311,7 @@ def get_toplu_fiyat():
 
     t0 = time.time()
     kodlar_str = request.args.get("kodlar", "").upper()
+    force = request.args.get("force", "0") == "1"
     if not kodlar_str:
         return jsonify({})
 
@@ -314,14 +319,18 @@ def get_toplu_fiyat():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    fiyatlar, _, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi)
+    fiyatlar, _, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
     if tefas_hatasi:
         log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya bakım çalışması var."}), 503
+        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya kısmi kesinti var."}), 503
 
-    kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
+    kaynak_etiket = (
+        "Zorla Canlı"
+        if force
+        else ("Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı")
+    )
     durum = "Başarılı" if any(isinstance(v, (int, float)) and v > 0 for v in fiyatlar.values()) else "Kod Yok"
     log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", kaynak_etiket, sure_ms, durum)
     return jsonify(fiyatlar)
@@ -337,6 +346,7 @@ def get_toplu_degisim():
 
     t0 = time.time()
     kodlar_str = request.args.get("kodlar", "").upper()
+    force = request.args.get("force", "0") == "1"
     if not kodlar_str:
         return jsonify({})
 
@@ -344,14 +354,18 @@ def get_toplu_degisim():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    _, degisimler, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi)
+    _, degisimler, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
     if tefas_hatasi:
         log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya bakım çalışması var."}), 503
+        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya kısmi kesinti var."}), 503
 
-    kaynak_etiket = "Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı"
+    kaynak_etiket = (
+        "Zorla Canlı"
+        if force
+        else ("Cache" if all(d.get("kaynak") == "CACHE" for d in detaylar.values()) else "TEFAS Canlı")
+    )
     durum = "Başarılı" if any(isinstance(v, (int, float)) for v in degisimler.values()) else "Kod Yok"
     log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", kaynak_etiket, sure_ms, durum)
     return jsonify(degisimler)
