@@ -19,7 +19,7 @@ tefas_crawler = Crawler()
 # ============================================================
 # ORTAM DEĞİŞKENLERİ & YAPILANDIRMA (HERKES KENDİNE GÖRE AYARLAYABİLİR)
 # ============================================================
-APP_VERSION = "v6.1.1"
+APP_VERSION = "v6.1.2"
 APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
 APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
 DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
