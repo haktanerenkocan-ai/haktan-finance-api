@@ -1,10 +1,10 @@
 # TEFAS Sheets Bridge *(TEFAS E-Tablolar Köprüsü)*
 
-![Version](https://img.shields.io/badge/version-v6.1.1-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-v6.1.2-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
 ![pytefas](https://img.shields.io/badge/Data-pytefas-f59e0b?style=flat-square)
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
-![License](https://img.shields.io/badge/License-MIT-blue?style=flat-square)
+![License](https://img.shields.io/badge/License-AGPL%20v3-blue?style=flat-square)
 
 **Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu portföy takibi yapanlar için geliştirilmiş; **pytefas** altyapısını kullanarak **YAT**, **EMK** ve **BYF** türlerindeki TEFAS verilerini düşük bellek tüketimi, akıllı önbellek (cache) ve gömülü canlı izleme paneliyle sunan açık kaynak Python/Flask veri köprüsü.
 
@@ -181,6 +181,6 @@ fetch("[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL]
 - **Geliştirici:** Haktan Eren Koçan
 - **Geliştirme Notu:** Bu proje, yapay zeka (AI) araçları yardımıyla geliştirilmiş ve optimize edilmiştir.
 - **E-posta:** [haktanerenkocan@gmail.com](mailto:haktanerenkocan@gmail.com)
-- **Lisans:** [MIT License](LICENSE)
+- **Lisans:** [GNU AGPL-3.0 License](LICENSE)
 
 > **Yasal Uyarı:** Bu yazılım yalnızca kişisel portföy takibi ve teknik bilgilendirme amaçlıdır; herhangi bir yatırım tavsiyesi niteliği taşımaz.
