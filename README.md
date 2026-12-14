@@ -1,6 +1,6 @@
 # TEFAS Sheets Bridge *(TEFAS E-Tablolar Köprüsü)*
 
-![Version](https://img.shields.io/badge/version-v6.1.0-10b981?style=flat-square)
+![Version](https://img.shields.io/badge/version-v6.1.1-10b981?style=flat-square)
 ![Python](https://img.shields.io/badge/Python-3.11+-3776ab?style=flat-square&logo=python&logoColor=white)
 ![pytefas](https://img.shields.io/badge/Data-pytefas-f59e0b?style=flat-square)
 ![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
@@ -18,7 +18,7 @@ Google E-Tablolar, standart `IMPORTXML` veya `IMPORTHTML` formülleriyle TEFAS'�
 
 **TEFAS Sheets Bridge** bu sorunu üç katmanlı bir yapıyla çözer:
 1. **Çok Türlü Veri Çekme (`pytefas`):** TEFAS'ın resmi JSON API uçlarına bağlanarak yatırım fonlarının (`YAT`), emeklilik fonlarının (`EMK`) ve borsa yatırım fonlarının (`BYF`) son 15 günlük bültenlerinden güncel birim fiyatlarını ve son iki iş günü arasındaki değişim oranlarını çeker.
-2. **Çift Katmanlı Akıllı Önbellek (`Flask RAM Cache + Apps Script Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur. Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve TEFAS kesintilerine (`HTTP 503`) karşı **24 saatlik yedek kalkan önbellek** bulunur.
+2. **Çift Katmanlı Akıllı Önbellek (`Flask RAM Cache + Apps Script Cache`):** Çekilen her fon fiyatını sunucu belleğinde **15 dakika** boyunca saklar. Aynı fon için gelen ardışık istekleri TEFAS'ı tekrar yormadan **1 milisaniyede** yanıtlar ve ücretsiz sunucuların 512 MB RAM sınırını korur. Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve TEFAS kesintilerine (`HTTP 503`) karşı **6 saatlik yedek kalkan önbellek** bulunur.
 3. **Satır Hizalı Google Sheets Entegrasyonu (`apps_script.js`):** Tek bir formülle tablonuzdaki tüm fon kodlarını toplu halde sunucuya gönderir; aradaki boş hücreleri koruyarak satır kayması yaşatmadan fiyatları hücrelerinize dağıtır.
 
 ---
@@ -43,7 +43,7 @@ flowchart LR
     WEB["Tarayıcı / Web Panel<br/>(/)"] -->|"Canlı Test & Log"| API
     API --> CACHE{"Fon Bazlı RAM Cache<br/>(TTL: 15 Dk)"}
     CACHE -->|"Cache Hit (~1 ms)"| API
-    CACHE -->|"Cache Miss"| PYTEFAS["pytefas Crawler<br/>(YAT / EMK / BYF)"]
+    CACHE -->|"Cache Miss / force=1"| PYTEFAS["pytefas Crawler<br/>(YAT / EMK / BYF)"]
     PYTEFAS --> TEFAS["TEFAS Resmi API"]
 ```
 
@@ -71,7 +71,7 @@ flowchart LR
    ```
 4. Kodu kaydedin (`Ctrl+S`) ve **Google E-Tablonuzun sayfasını yenileyin (`F5`).**
 5. Sayfa yüklendikten birkaç saniye sonra üst menü çubuğunda seçtiğiniz isimle (**`📊 TEFAS Köprüsü`**) yeni bir menü oluşacaktır. Bu menünün altında iki komut yer alır:
-   - **`🔄 Fiyatları Yenile`:** Hedef sayfadaki yenileme hücresini tetikleyerek tüm fon fiyatlarını ve değişim oranlarını günceller.
+   - **`🔄 Fiyatları Yenile`:** Hem Google Sheets önbelleğini hem de sunucu önbelleğini atlayarak (`force=1`) TEFAS'tan anlık canlı verileri çeker.
    - **`⚡ Sunucuyu Uyandır`:** Sunucunuzun o an aktif olup olmadığını kontrol eder ve sağ alt köşede durum bildirimi gösterir.
 
 ### Adım 3: Tablonuzda Formülü Kullanın
@@ -115,8 +115,8 @@ Tablonuzda fon kodlarını tek bir sütuna alt alta yazın (arada boş satır b�
 **2. Hafta sonu veya uzun bayram tatillerinde fiyatlar neden değişmiyor?**
 TEFAS yalnızca iş günlerinde yeni bülten fiyatı yayınlar. Sistem son 15 günlük bülten penceresini tarayarak tatil dönüşlerinde dahi en son iki iş günü arasındaki değişimi doğru hesaplar; tatil günlerinde ise son açıklanan bülten fiyatını korur.
 
-**3. TEFAS sitesi bakıma girdiğinde tablomdaki değerler sıfırlanır mı?**
-Hayır. TEFAS erişilemediğinde sunucu `HTTP 503` yanıtı döner; Google Apps Script bu durumu geçerli veri sanıp sıfır yazmak yerine 24 saatlik yedek önbellekteki son sağlam fiyatları göstermeye devam eder.
+**3. TEFAS sitesi bakıma girdiğinde veya kısmi kesinti olduğunda tablomdaki değerler bozulur mu?**
+Hayır. TEFAS'ta tam veya kısmi bir kesinti yaşandığında sunucu `HTTP 503` yanıtı döner; Google Apps Script bu durumu geçerli veri sanıp sıfır veya `KOD YOK` yazmak yerine 6 saatlik yedek önbellekteki son sağlam fiyatları göstermeye devam eder.
 
 ---
 
@@ -168,8 +168,8 @@ fetch("[https://SENIN-RENDER-SERVISIN.onrender.com/toplu_degisim?kodlar=AFT,KZL]
 | :--- | :--- | :--- | :--- |
 | `GET` | `/` | — | Canlı Kontrol Merkezi ve Fon Test Laboratuvarı (HTML) |
 | `GET` | `/health` | — | Sunucu çalışma durumu, sürüm ve uptime özeti (JSON) |
-| `GET` | `/toplu_fiyat` | `kodlar` (virgülle ayrılmış) | İstenen fonların en güncel birim fiyatlarını JSON döner (`503` hata korumalı) |
-| `GET` | `/toplu_degisim` | `kodlar` (virgülle ayrılmış) | İstenen fonların son iki iş günü arasındaki değişim oranını döner |
+| `GET` | `/toplu_fiyat` | `kodlar`, `force` (`0` veya `1`) | İstenen fonların en güncel birim fiyatlarını JSON döner (`503` hata korumalı) |
+| `GET` | `/toplu_degisim` | `kodlar`, `force` (`0` veya `1`) | İstenen fonların son iki iş günü arasındaki değişim oranını döner |
 | `GET` | `/api/panel_test` | `kodlar`, `force` (`0` veya `1`) | Panel arayüzü için fiyat, değişim, bülten tarihi ve cache süresini döner |
 | `GET` | `/api/sistem_durumu` | — | Uptime, RAM kullanımı, önbellek havuzu ve son 12 log kaydını döner |
 | `POST` | `/api/cache_temizle` | `X-Api-Key` veya JSON (`token`) | Sunucu RAM önbelleğini sıfırlar |
