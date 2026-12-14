@@ -4,6 +4,7 @@ import hmac
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
+from urllib.parse import unquote
 from flask import Flask, request, jsonify, render_template_string
 from pytefas import Crawler
 
@@ -139,7 +140,14 @@ def is_authorized(req):
     if not gelen:
         return False
 
-    return hmac.compare_digest(gelen, ADMIN_TOKEN)
+    admin_bytes = ADMIN_TOKEN.encode("utf-8")
+    if hmac.compare_digest(gelen.encode("utf-8"), admin_bytes):
+        return True
+
+    try:
+        return hmac.compare_digest(unquote(gelen).encode("utf-8"), admin_bytes)
+    except Exception:
+        return False
 
 
 def get_pytefas_data(kodlar, force_refresh=False):
@@ -727,7 +735,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
   function authHeaders(extra) {
     var h = Object.assign({}, extra || {});
     if (sessionToken) {
-      h['X-Api-Key'] = sessionToken;
+      h['X-Api-Key'] = encodeURIComponent(sessionToken);
     }
     return h;
   }
