@@ -1,5 +1,5 @@
 # ============================================================
-# TEFAS Sheets Bridge (v6.1.1)
+# TEFAS Sheets Bridge (v6.1.2)
 # Copyright (C) 2026 Haktan Eren Koçan (haktanerenkocan@gmail.com)
 # Lisans: GNU Affero General Public License v3.0 (AGPL-3.0)
 # ============================================================
