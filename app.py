@@ -1,8 +1,9 @@
 # ============================================================
-# TEFAS Sheets Bridge (v6.1.2)
+# TEFAS Sheets Bridge (v7.0.0)
 # Copyright (C) 2026 Haktan Eren Koçan (haktanerenkocan@gmail.com)
 # Lisans: GNU Affero General Public License v3.0 (AGPL-3.0)
 # ============================================================
+
 import os
 import gc
 import hmac
@@ -17,9 +18,9 @@ app = Flask(__name__)
 tefas_crawler = Crawler()
 
 # ============================================================
-# ORTAM DEĞİŞKENLERİ & YAPILANDIRMA (HERKES KENDİNE GÖRE AYARLAYABİLİR)
+# ORTAM DEĞİŞKENLERİ & YAPILANDIRMA
 # ============================================================
-APP_VERSION = "v6.1.2"
+APP_VERSION = "v7.0.0"
 APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
 APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
 DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
@@ -28,6 +29,7 @@ CACHE_SURESI = int(os.environ.get("CACHE_TTL_SEC", 900))             # Varsayıl
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()              # Doldurulursa tüm uç noktalar ve panel kilitlenir
 MAX_FUNDS_PER_REQUEST = int(os.environ.get("MAX_FUNDS_PER_REQUEST", 50))
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", 60))
+UNAUTH_RATE_LIMIT_PER_MIN = int(os.environ.get("UNAUTH_RATE_LIMIT_PER_MIN", 20))
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", 15))
 
 # Türkiye Saat Dilimi (GMT+3)
@@ -87,15 +89,18 @@ def log_ekle(kaynak, endpoint, detay, sure_ms, durum):
 
 
 def get_client_ip(req):
-    forwarded = req.headers.get("X-Forwarded-For", "")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
+    # Reverse proxy (Render / Cloudflare) arkasında istemci tarafından manipüle edilebilen
+    # ilk X-Forwarded-For değeri yerine güvenilir son yönlendirici adresini kullanır.
+    if req.access_route:
+        return req.access_route[-1].strip()
     return req.remote_addr or "unknown"
 
 
 def check_rate_limit(req):
-    if RATE_LIMIT_PER_MIN <= 0:
+    limit = RATE_LIMIT_PER_MIN if ADMIN_TOKEN else UNAUTH_RATE_LIMIT_PER_MIN
+    if limit <= 0:
         return True
+
     ip = get_client_ip(req)
     simdi = time.time()
     pencere = 60.0
@@ -113,7 +118,7 @@ def check_rate_limit(req):
     while kuyruk and (simdi - kuyruk[0] > pencere):
         kuyruk.popleft()
 
-    if len(kuyruk) >= RATE_LIMIT_PER_MIN:
+    if len(kuyruk) >= limit:
         return False
 
     kuyruk.append(simdi)
@@ -124,6 +129,8 @@ def is_authorized(req):
     if not ADMIN_TOKEN:
         return True
 
+    # URL geçmişinde ve erişim loglarında anahtar sızıntısını önlemek için
+    # yalnızca HTTP başlıkları ve POST JSON gövdesi kabul edilir.
     gelen = (
         req.headers.get("X-Api-Key")
         or req.headers.get("X-Admin-Token")
@@ -134,9 +141,6 @@ def is_authorized(req):
         auth_header = (req.headers.get("Authorization") or "").strip()
         if auth_header.lower().startswith("bearer "):
             gelen = auth_header[7:].strip()
-
-    if not gelen:
-        gelen = (req.args.get("api_key") or req.args.get("token") or "").strip()
 
     if not gelen and req.is_json:
         data = req.get_json(silent=True) or {}
@@ -196,8 +200,6 @@ def get_pytefas_data(kodlar, force_refresh=False):
     kalan_kodlar = set(eksik_kodlar)
     basarisiz_turler = []
 
-    # Önce YAT (en yaygın), bulunamayan kod kalırsa EMK ve BYF taranır.
-    # Herhangi bir türde sorgu başarısız olursa kalan kodlara yanlışlıkla "KOD YOK" denmez.
     for fon_turu in ("YAT", "EMK", "BYF"):
         if not kalan_kodlar:
             break
@@ -253,8 +255,10 @@ def get_pytefas_data(kodlar, force_refresh=False):
             basarisiz_turler.append(fon_turu)
             gc.collect()
 
-    # Kalan kodlar varken türlerden en az biri hata verdiyse (kısmi veya tam kesinti),
-    # yanlış "KOD YOK" yazmamak için TEFAS_HATA (503) döndürülür.
+    # Kısmi veya tam kesinti durumunda:
+    # Çözülemeyen kodlar için "HATA" işaretlenir. En az bir fon başarıyla çözüldüyse
+    # geçerli fonların fiyatları döndürülür (tam_kesinti = False). Hiçbir fon çözülemediyse
+    # HTTP 503 döndürülür (tam_kesinti = True).
     if kalan_kodlar and basarisiz_turler:
         hata_detay = ", ".join(basarisiz_turler)
         TEFAS_DURUM = {
@@ -263,6 +267,8 @@ def get_pytefas_data(kodlar, force_refresh=False):
             "son_kontrol": zaman_etiketi
         }
         for kod in kalan_kodlar:
+            sonuclar_fiyat[kod] = "HATA"
+            sonuclar_degisim[kod] = "HATA"
             detaylar[kod] = {
                 "fiyat": None,
                 "degisim": None,
@@ -272,7 +278,8 @@ def get_pytefas_data(kodlar, force_refresh=False):
                 "cekim_zamani": zaman_etiketi,
                 "bulten_tarihi": "-"
             }
-        return sonuclar_fiyat, sonuclar_degisim, detaylar, True
+        herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
+        return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok)
 
     TEFAS_DURUM = {
         "aktif": True,
@@ -280,7 +287,6 @@ def get_pytefas_data(kodlar, force_refresh=False):
         "son_kontrol": zaman_etiketi
     }
 
-    # Tüm türler hatasız sorgulandığı halde bulunamayan kodlar gerçekten yoktur
     for kod in kalan_kodlar:
         sonuclar_fiyat[kod] = "KOD YOK"
         sonuclar_degisim[kod] = "KOD YOK"
@@ -302,16 +308,12 @@ def get_pytefas_data(kodlar, force_refresh=False):
 # ============================================================
 @app.route("/health")
 def health_check():
-    payload = {
+    return jsonify({
         "status": "ok",
         "version": APP_VERSION,
         "uptime_sn": int(time.time() - BASLANGIC_ZAMANI),
         "auth_required": bool(ADMIN_TOKEN)
-    }
-    if not ADMIN_TOKEN:
-        payload["ram_mb"] = get_ram_mb()
-        payload["cache_adet"] = len(FUND_CACHE)
-    return jsonify(payload)
+    })
 
 
 @app.route("/toplu_fiyat")
@@ -332,12 +334,12 @@ def get_toplu_fiyat():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    fiyatlar, _, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi, force_refresh=force)
+    fiyatlar, _, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
-    if tefas_hatasi:
+    if tam_kesinti:
         log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya kısmi kesinti var."}), 503
+        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor."}), 503
 
     kaynak_etiket = (
         "Zorla Canlı"
@@ -367,12 +369,12 @@ def get_toplu_degisim():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    _, degisimler, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi, force_refresh=force)
+    _, degisimler, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
-    if tefas_hatasi:
+    if tam_kesinti:
         log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor veya kısmi kesinti var."}), 503
+        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor."}), 503
 
     kaynak_etiket = (
         "Zorla Canlı"
@@ -404,10 +406,10 @@ def api_panel_test():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek seferde en fazla {MAX_FUNDS_PER_REQUEST} fon kodu test edilebilir."}), 400
 
-    _, _, detaylar, tefas_hatasi = get_pytefas_data(kod_listesi, force_refresh=force)
+    _, _, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = round((time.time() - t0) * 1000, 1)
 
-    if tefas_hatasi:
+    if tam_kesinti:
         durum = "TEFAS Yanıt Yok (503)"
     elif any(d.get("durum") == "OK" for d in detaylar.values()):
         durum = "Başarılı"
@@ -419,12 +421,14 @@ def api_panel_test():
         "sonuclar": detaylar,
         "sure_ms": sure_ms,
         "tefas_durum": TEFAS_DURUM,
-        "tefas_hatasi": tefas_hatasi
+        "tefas_hatasi": tam_kesinti
     })
 
 
 @app.route("/api/sistem_durumu")
 def api_sistem_durumu():
+    if not check_rate_limit(request):
+        return jsonify({"error": "Çok fazla istek gönderildi."}), 429
     if not is_authorized(request):
         return jsonify({"error": "Yetkisiz erişim."}), 403
 
@@ -459,6 +463,8 @@ def api_sistem_durumu():
 
 @app.route("/api/cache_temizle", methods=["POST"])
 def api_cache_temizle():
+    if not check_rate_limit(request):
+        return jsonify({"ok": False, "mesaj": "Çok fazla istek gönderildi."}), 429
     if not is_authorized(request):
         log_ekle("Web Panel", "Cache Temizle", "Yetkisiz Deneme", 0.5, "Reddedildi")
         return jsonify({"ok": False, "mesaj": "Geçersiz yönetici şifresi!"}), 403
@@ -522,6 +528,11 @@ HTML_PANEL = r"""<!DOCTYPE html>
   .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
   .dot.wait { background: var(--amber); animation: pulse 1.2s infinite; }
   @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  .sec-warn {
+    background: var(--red-bg); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5;
+    padding: 12px 16px; border-radius: 10px; font-size: 0.84rem; margin-bottom: 18px;
+  }
 
   .lock-card {
     max-width: 440px; margin: 48px auto; background: var(--card); border: 1px solid var(--border);
@@ -634,6 +645,12 @@ HTML_PANEL = r"""<!DOCTYPE html>
     </div>
   </header>
 
+  {% if not admin_required %}
+  <div class="sec-warn">
+    <strong>Güvenlik Uyarısı:</strong> Sunucuda <code>ADMIN_TOKEN</code> tanımlanmamış. Panel ve API uç noktaları şu an herkese açık. Kendi kurulumunuzda mutlaka Render <strong>Environment</strong> sekmesinden <code>ADMIN_TOKEN</code> belirleyin.
+  </div>
+  {% endif %}
+
   <div class="lock-card" id="lockPanel" style="display:none;">
     <h2>Korumalı Kontrol Paneli</h2>
     <p>Bu sunucuda <strong>ADMIN_TOKEN</strong> erişim koruması aktif. Devam etmek için yönetici anahtarınızı girin.</p>
@@ -726,7 +743,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
       <strong>Yasal Uyarı:</strong> Bu yazılım yalnızca kişisel portföy takibi ve teknik veri entegrasyonu amacıyla açık kaynak olarak sunulmuştur; herhangi bir yatırım tavsiyesi niteliği taşımaz.
     </div>
     <div>Geliştirici: <strong>Haktan Eren Koçan</strong> • İletişim: <a href="mailto:haktanerenkocan@gmail.com">haktanerenkocan@gmail.com</a></div>
-    <div>Açık Kaynak (MIT): <a href="https://github.com/haktanerenkocan-ai/tefas-sheets-bridge" target="_blank" rel="noopener">GitHub Deposu</a></div>
+    <div>Lisans: <strong>GNU AGPL-3.0</strong> • <a href="https://github.com/haktanerenkocan-ai/tefas-sheets-bridge" target="_blank" rel="noopener">GitHub Deposu</a></div>
   </footer>
 </div>
 
@@ -976,7 +993,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
 
       var ilk = data.sonuclar[kodlar[0]];
       var hepsiCache = kodlar.every(function(k) { return data.sonuclar[k].kaynak === 'CACHE'; });
-      var herhangiHata = kodlar.some(function(k) { return data.sonuclar[k].durum === 'TEFAS_HATA'; });
+      var tamHata = kodlar.every(function(k) { return data.sonuclar[k].durum === 'TEFAS_HATA'; });
 
       var gecerliDegisimler = kodlar
         .filter(function(k) { return data.sonuclar[k].durum === 'OK' && typeof data.sonuclar[k].degisim === 'number'; })
@@ -1001,7 +1018,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
       var kaynakEl = document.getElementById('metaKaynak');
       var geriWrap = document.getElementById('metaGeriSayimWrap');
 
-      if (herhangiHata) {
+      if (tamHata) {
         kaynakEl.innerHTML = '<span class="badge err">TEFAS Yanıt Vermedi (Bakım / Hata)</span>';
         geriWrap.style.display = 'none';
         aktifGeriSayimSn = 0;
@@ -1039,7 +1056,7 @@ HTML_PANEL = r"""<!DOCTYPE html>
         if (d.durum === 'TEFAS_HATA') {
           html += '<tr>' +
             '<td class="mono" style="font-weight:700;">' + escapeHtml(k) + '</td>' +
-            '<td class="mono neg">HATA (503)</td>' +
+            '<td class="mono neg">HATA</td>' +
             '<td class="mono neg">-</td>' +
             '<td class="mono">-</td>' +
             '<td><span class="badge err">TEFAS Kesinti</span></td>' +
