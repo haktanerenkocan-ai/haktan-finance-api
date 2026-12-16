@@ -60,13 +60,17 @@
 ```text
 tefas-sheets-bridge/
 ├── .github/workflows/ci.yml      # Otomatik pytest CI iş akışı
+├── .python-version               # Render için Python sürümü (3.11.11)
+├── .gitignore
 ├── app.py                        # Ana Flask API sunucusu, pytefas köprüsü ve web paneli
 ├── apps_script.js                # Google E-Tablolar özel formülleri, FIFO ve arşiv motoru
 ├── opsiyonel_drive_yedek.gs      # İsteğe bağlı haftalık Google Drive yedekleme modülü
-├── requirements.txt              # Üretim Python bağımlılıkları
+├── render.yaml                   # Render dağıtım ayarları
+├── requirements.txt              # Üretim Python bağımlılıkları (tam sürüm sabit)
 ├── requirements-dev.txt          # Geliştirme ve test bağımlılıkları (pytest)
 ├── tests/test_app.py             # API birim ve hız sınırı (rate-limit) testleri
 ├── LICENSE                       # GNU Affero General Public License v3.0 (AGPL-3.0)
+├── SECURITY.md                   # Güvenlik açığı bildirme yönergesi
 └── README.md                     # Kurulum, kullanım ve teknik dokümantasyon
 ```
 
@@ -80,7 +84,7 @@ tefas-sheets-bridge/
 3. **API Bilgilerini Bağlayın:** Kopyaladığınız tabloda **Uzantılar > Apps Script** menüsünü açın, en üstteki `CONFIG` bölümüne kendi sunucu adresinizi ve şifrenizi girip kaydedin:
    ```javascript
    var CONFIG = {
-     API_URL: "[https://SIZIN-SERVIS-ADINIZ.onrender.com/](https://SIZIN-SERVIS-ADINIZ.onrender.com/)",
+     API_URL: "https://SIZIN-SERVIS-ADINIZ.onrender.com",
      API_KEY: "BELIRLEDIGINIZ_ADMIN_TOKEN",
      ...
    };
@@ -95,13 +99,14 @@ tefas-sheets-bridge/
 1. Sayfanın üstündeki **Deploy to Render** butonuna tıklayın veya repoyu kendi GitHub hesabınıza **Fork** edip Render panelinden **New + > Web Service** seçerek bağlayın:
    * **Runtime:** `Python 3`
    * **Build Command:** `pip install -r requirements.txt`
-   * **Start Command:** `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60`
+   * **Start Command:** `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app`
+   > **Not:** Önbellek ve istek sınırı sayaçları bellek içinde tutulduğundan `--workers 1` kullanın. Birden fazla worker her biri için ayrı önbellek ve ayrı sayaç demektir. Depodaki `render.yaml` bu ayarlarla hazırdır.
 2. **Environment Variables** sekmesine `ADMIN_TOKEN` değişkenini ekleyin ve güçlü bir parola tanımlayın.
 3. Dağıtım tamamlandığında verilen `https://....onrender.com` adresini Google Sheets Apps Script içindeki `CONFIG.API_URL` alanına yapıştırın.
 
 ### Seçenek B: Yerel Bilgisayar (Windows / Linux / macOS)
 ```bash
-git clone [https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git)
+git clone https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git
 cd tefas-sheets-bridge
 
 python -m venv .venv
@@ -123,7 +128,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY . .
 ENV PORT=8000
 EXPOSE 8000
-CMD ["sh", "-c", "gunicorn app:app --bind 0.0.0.0:${PORT} --workers 2 --threads 4 --timeout 60"]
+CMD ["sh", "-c", "gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:${PORT} app:app"]
 ```
 ```bash
 docker build -t tefas-sheets-bridge .
@@ -131,7 +136,7 @@ docker run -d --name tefas-bridge --restart unless-stopped -p 8000:8000 -e ADMIN
 ```
 
 ### Seçenek D: VPS (Ubuntu/Debian + systemd) veya Railway / Fly.io
-* **Railway / Fly.io / Koyeb:** GitHub reponuzu bağlayın, başlatma komutu olarak `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60` girin ve `ADMIN_TOKEN` ortam değişkenini tanımlayın.
+* **Railway / Fly.io / Koyeb:** GitHub reponuzu bağlayın, başlatma komutu olarak `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app` girin ve `ADMIN_TOKEN` ortam değişkenini tanımlayın.
 * **Linux VPS (`systemd`):** Gunicorn servisini `127.0.0.1:8000` üzerinde başlatıp Nginx veya Caddy ile SSL (HTTPS) ters vekili tanımlayın.
 
 ---
@@ -141,9 +146,14 @@ docker run -d --name tefas-bridge --restart unless-stopped -p 8000:8000 -e ADMIN
 | Değişken | Zorunluluk | Varsayılan | Açıklama |
 | :--- | :--- | :--- | :--- |
 | `ADMIN_TOKEN` | **Güçlü şekilde önerilir** | `""` (Boş) | API uç noktalarını ve web kontrol panelini koruyan gizli anahtar. Boş bırakılırsa uç noktalar herkese açık olur; üretim ortamında mutlaka tanımlanmalıdır. |
-| `PORT` | İsteğe Bağlı | `5000` | Uygulamanın dinleyeceği HTTP port numarası. |
-| `CACHE_TTL` | İsteğe Bağlı | `900` | Sunucu tarafı bellek önbelleğinin saniye cinsinden geçerlilik süresi (`900` sn = 15 dakika). |
-| `MAX_FUNDS_PER_REQ` | İsteğe Bağlı | `50` | Tek bir toplu istekte sorgulanabilecek maksimum fon kodu sayısı. |
+| `PORT` | İsteğe Bağlı | `5000` | Uygulamanın dinleyeceği HTTP port numarası (Render bunu otomatik atar). |
+| `CACHE_TTL_SEC` | İsteğe Bağlı | `900` | Sunucu tarafı bellek önbelleğinin saniye cinsinden geçerlilik süresi (`900` sn = 15 dakika). |
+| `MAX_FUNDS_PER_REQUEST` | İsteğe Bağlı | `50` | Tek bir toplu istekte sorgulanabilecek maksimum fon kodu sayısı. |
+| `RATE_LIMIT_PER_MIN` | İsteğe Bağlı | `60` | Doğru anahtarla gelen istekler için IP başına dakikalık istek sınırı. |
+| `UNAUTH_RATE_LIMIT_PER_MIN` | İsteğe Bağlı | `20` | Anahtarsız veya yanlış anahtarlı istekler için IP başına dakikalık istek sınırı. |
+| `LOOKBACK_DAYS` | İsteğe Bağlı | `15` | TEFAS'tan geriye dönük kaç günlük veri çekileceği (uzun tatillerde boş veri riskini azaltır). |
+| `DEFAULT_FUNDS` | İsteğe Bağlı | `AFT,GUH,KZL,GTL,AK3` | Web panelindeki varsayılan fon listesi. |
+| `APP_TITLE` / `APP_SUBTITLE` | İsteğe Bağlı | Proje adı / alt başlık | Web kontrol panelinde görünen başlık ve alt başlık. |
 
 ---
 
@@ -209,15 +219,16 @@ Kimlik doğrulama aktifken (`ADMIN_TOKEN` doluysa) veri ve yönetim uç noktalar
 | Uç Nokta | Metod | Yetki | Açıklama |
 | :--- | :--- | :--- | :--- |
 | `/` | `GET` | Herkese Açık (İşlem için Token) | Yerleşik Web Kontrol Paneli ve canlı fon test arayüzü. |
-| `/health` | `GET` | Herkese Açık | Sunucu sağlık ve ayakta kalma (Keep-Alive) kontrolü. |
+| `/health` | `GET` | Herkese Açık | Sunucu sağlık kontrolü; sürüm, çalışma süresi ve kimlik doğrulamanın açık olup olmadığını döndürür. |
 | `/toplu_fiyat?kodlar=GTL,KZL` | `GET` | `X-Api-Key` | Virgülle ayrılmış fon kodlarının son birim fiyatlarını döndürür (`&force=1` önbelleği yeniler). |
 | `/toplu_degisim?kodlar=GTL,KZL` | `GET` | `X-Api-Key` | Virgülle ayrılmış fon kodlarının günlük yüzde değişim oranlarını döndürür. |
 | `/api/sistem_durumu` | `GET` | `X-Api-Key` | Önbellekteki kayıt sayısı, çalışma süresi (uptime), RAM kullanımı ve yapılandırma özeti. |
-| `/api/panel_test` | `POST` | `X-Api-Key` | Web yönetim paneli üzerinden canlı fon sorgulama testi. |
+| `/api/panel_test` | `GET` | `X-Api-Key` | Web yönetim paneli üzerinden canlı fon sorgulama testi. |
+| `/api/cache_temizle` | `POST` | `X-Api-Key` | Sunucu bellek önbelleğini temizler. |
 
 ```bash
 curl -H "X-Api-Key: GIZLI_ANAHTAR" \
-  "[https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT](https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT)"
+  "https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT"
 ```
 
 ---
