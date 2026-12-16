@@ -104,6 +104,7 @@ def test_invalid_code_returns_kod_yok(monkeypatch):
 
 def test_auth_header_only_and_utf8(monkeypatch):
     monkeypatch.setattr(bridge, "ADMIN_TOKEN", "Şifre_123!")
+    monkeypatch.setitem(bridge.TEFAS_DURUM, "aktif", True)
     client = bridge.app.test_client()
 
     # Query param reddedilmeli
@@ -116,14 +117,24 @@ def test_auth_header_only_and_utf8(monkeypatch):
 
 
 def test_rate_limit_blocks_excess_requests(monkeypatch):
+    bridge.RATE_LIMIT_BUCKETS.clear()
+    monkeypatch.setattr(bridge, "ADMIN_TOKEN", "")
     monkeypatch.setattr(bridge, "UNAUTH_RATE_LIMIT_PER_MIN", 3)
     client = bridge.app.test_client()
 
     # Proxy arkasında istemci IP'si X-Forwarded-For zincirinin sonuna eklenir
     for _ in range(3):
-        res = client.get("/toplu_fiyat", headers={"X-Forwarded-For": "5.5.5.5"})
+        res = client.get(
+            "/toplu_fiyat",
+            headers={"X-Forwarded-For": "5.5.5.5"},
+            environ_base={"REMOTE_ADDR": "10.0.0.1"},
+        )
         assert res.status_code == 200
 
     # İstemci başa sahte IP eklese bile sondaki gerçek IP (5.5.5.5) sabit kaldığı için limit aşılmalı
-    blocked = client.get("/toplu_fiyat", headers={"X-Forwarded-For": "1.2.3.4, 5.5.5.5"})
+    blocked = client.get(
+        "/toplu_fiyat",
+        headers={"X-Forwarded-For": "1.2.3.4, 5.5.5.5"},
+        environ_base={"REMOTE_ADDR": "10.0.0.1"},
+    )
     assert blocked.status_code == 429
