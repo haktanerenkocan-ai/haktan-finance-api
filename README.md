@@ -1,227 +1,110 @@
-# TEFAS Sheets Bridge & Portföy Yönetim Motoru *(v7.0.0)*
+# TEFAS Sheets Bridge & Portföy Yönetim Sistemi (PYS) — `v7.1.0`
 
-![Version](https://img.shields.io/badge/version-v7.0.0-10b981?style=flat-square)
-![Python](https://img.shields.io/badge/Python-3.11.11-3776ab?style=flat-square&logo=python&logoColor=white)
-![pytefas](https://img.shields.io/badge/Data-pytefas%200.4.1-f59e0b?style=flat-square)
-![Flask](https://img.shields.io/badge/Flask-REST%20API-111827?style=flat-square&logo=flask&logoColor=white)
-![License](https://img.shields.io/badge/License-AGPL%20v3-blue?style=flat-square)
-
-**Google E-Tablolar (Google Sheets)** üzerinde yatırım fonu takibi yapanlar için geliştirilmiş; **YAT** (Yatırım Fonları), **EMK** (Emeklilik Fonları) ve **BYF** (Borsa Yatırım Fonları) verilerini TEFAS üzerinden otomatik çeken, kesintilere karşı çift katmanlı önbellekle koruyan ve isteğe bağlı olarak **FIFO maliyet hesabı, otomatik arşivleme, günlük varlık kaydı ve Google Drive yedekleme** sunan açık kaynak finans altyapısıdır.
-
-[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/haktanerenkocan-ai/tefas-sheets-bridge)
+**TEFAS Sheets Bridge**, Türkiye Elektronik Fon Alım Satım Platformu (TEFAS) verilerini **Python (Flask / Gunicorn)** tabanlı hafif bir ara katman üzerinden **Google E-Tablolar (Google Sheets)** çalışma kitabına aktaran, çift katmanlı önbellek ve FIFO maliyet motoruna sahip açık kaynaklı portföy takip altyapısıdır.
 
 ---
 
-## Bu Proje Size Ne Sağlar? (Hangi Kullanım Size Uygun?)
+## Tek Tıkla Başlangıç: Hazır E-Tablo Şablonu
 
-Proje iki farklı kullanıcı profiline göre tasarlanmıştır. İhtiyacınıza göre yalnızca temel fiyat çekme özelliğini kullanabilir veya tüm portföy motorunu devreye alabilirsiniz:
+Sıfırdan sayfa, formül ve Apps Script kurmakla uğraşmadan tüm panelleri, FIFO motorunu, kategori analizlerini ve `SİSTEM_NOTLARI` rehberini kendi Google Drive hesabınıza klonlamak için aşağıdaki bağlantıyı kullanın:
 
-| Özellik | Seviye 1: Temel Kullanım *(5 Dk Kurulum)* | Seviye 2: Tam Portföy Motoru *(İleri Düzey)* |
-| :--- | :--- | :--- |
-| **Gereken Sayfa Sayısı** | Tek bir sayfa yeterlidir | `ANA_SAYFA`, `DATA`, `ARSIV`, `BITEN_ISLEMLER`, `XIRR_LOG` |
-| **Canlı Fon Fiyatı & Günlük Değişim** | Evet (`=FON_TOPLU_CEK`) | Evet (`=FON_TOPLU_CEK`) |
-| **TEFAS Kesinti Koruması (Yedek Cache)** | Evet (6 saat fon bazlı kalkan) | Evet (6 saat fon bazlı kalkan) |
-| **FIFO Lot Maliyet Hesaplama** | İsteğe bağlı | Evet (`=FIFO_MALIYET`) |
-| **Otomatik Tarih & Kategori Doldurma** | İsteğe bağlı | Evet (`onEdit` tetikleyicisi) |
-| **Biten Fon İşlemlerini Arşivleme** | İsteğe bağlı | Evet (`bitenleriArsivle`) |
-| **Günlük Varlık & Aylık XIRR Kaydı** | İsteğe bağlı | Evet (`gunlukKayit` / `aylikPerformansKaydet`) |
-| **Otomatik Google Drive Yedekleme** | İsteğe bağlı | Evet (7 günlük döngüsel yedek) |
+👉 **[Google E-Tablo Şablonunu Kopyala (Make a Copy)](https://docs.google.com/spreadsheets/d/1C_ncQ3jX0vyX1AjQeAC0JTJuCT4a6Xe8QDagC3TXJLg/copy)**
+
+> **Not:** Şablonu kendi Drive'ınıza kopyaladıktan sonra **Uzantılar > Apps Script** menüsünü açıp `CONFIG` bölümüne kendi Render sunucu adresinizi (`API_URL`) ve `ADMIN_TOKEN` anahtarınızı (`API_KEY`) girmeniz yeterlidir.
 
 ---
 
-## Öne Çıkan Teknik Özellikler (`v7.0.0`)
+## Mimari ve Öne Çıkan Özellikler (`v7.1.0`)
 
-- **Tüm TEFAS Fon Türleri (`YAT / EMK / BYF`):** Fon kodunun hangi kategoride olduğunu belirtmenize gerek yoktur; sistem tüm türleri otomatik tarar ve tek listede birleştirir.
-- **Google 30 Saniye Limit Koruması (`20 sn` Süre Bütçesi):** Google E-Tablolar özel formüllerinin 30 saniyelik katı zaman aşımına düşüp `#ERROR!` vermesini önlemek için **20 saniyelik toplam yürütme bütçesi** (`7.5 sn` tekil istek sınırı) uygulanır. TEFAS yanıt vermezse süre dolmadan döngü kesilir ve yedek önbellek devreye girer.
-- **Fon Bazlı Yedek Önbellek (`6 Saat`):** Yedek veriler tüm sepet için tek parça değil, her fon kodu için ayrı saklanır. Tablonuza yeni bir fon eklediğinizde TEFAS bakımda olsa bile mevcut fonlarınızın son sağlam fiyatları korunur.
-- **Kısmi Kesinti Toleransı:** Sepetinizdeki geçerli fonların yanında yazım hatalı bir kod varsa veya fon türlerinden biri geçici olarak yanıt vermiyorsa tüm istek iptal edilmez; bulunan fonlar normal getirilir, yalnızca çözülemeyen kod ayrılır.
-- **2 Boyutlu Aralık Desteği:** Fon kodlarını alt alta (`A2:A10`), yan yana (`A2:E2`) veya tablo bloğu (`A2:C5`) halinde yazabilirsiniz; aradaki boş satır ve sütunlar kaydırılmadan hizalanır.
-- **Web İzleme Paneli & Canlı Test Laboratuvarı:** Kurduğunuz sunucunun adresine tarayıcıdan girdiğinizde RAM kullanımını, kesintisiz çalışma süresini (uptime), önbellekteki fonları ve son 12 API isteğini canlı olarak izleyebilirsiniz.
-
----
-
-## Sistem Mimarisi
-
-```mermaid
-flowchart LR
-    GS["Google Sheets<br/>(apps_script.js v7.0.0)"] -->|"/toplu_fiyat<br/>/toplu_degisim"| API["TEFAS Sheets Bridge<br/>(Kendi Sunucun)"]
-    GS -.->|"10 dk Keep-Alive<br/>(apiUyandir)"| API
-    WEB["Tarayıcı / Web Panel<br/>(/)"] -->|"Canlı Test & Log"| API
-    API --> CACHE{"Fon Bazlı RAM Cache<br/>(TTL: 15 Dk)"}
-    CACHE -->|"Cache Hit (~1 ms)"| API
-    CACHE -->|"Cache Miss / force=1"| PYTEFAS["pytefas Crawler<br/>(YAT / EMK / BYF)"]
-    PYTEFAS --> TEFAS["TEFAS Resmi API"]
-```
+* **İki Katmanlı Akıllı Önbellek (Kalkan Cache):** Sunucu tarafında bellek içi önbellek; Google Apps Script tarafında ise **15 dakikalık taze önbellek** + **6 saatlik (`21.600 sn`) fon bazlı yedek önbellek** çalışır. TEFAS erişim kesintilerinde veya kısmi veri hatalarında portföy tablosunda `#ERROR!` / `Hata!` görünmesi engellenir.
+* **Google 30 Saniye Limitine Uygun Süre Bütçesi:** Tekil HTTP istekleri `7.5 sn`, toplam özel fonksiyon yürütmesi `20 sn` bütçe ile sınırlandırılmıştır.
+* **Esnek Aralık Desteği (`2B / Yatay / Dikey`):** `=FON_TOPLU_CEK(...)` formülü hem `B1:E1` gibi yatay dizilimleri hem de `A2:A10` gibi dikey dizilimleri hücre düzenini bozmadan işler.
+* **Veri Tazeliği Zaman Damgası (`=VERI_ZAMANI(...)`):** Gösterilen fiyatların en son ne zaman canlı çekildiğini takip eder.
+* **Gelişmiş FIFO Maliyet Motoru (`=FIFO_MALIYET(...)`):** Alış, kısmi/tam satış, nakit temettü/kupon (lot değiştirmeden maliyet düşürme) ve bedelsiz pay temettüsü işlemlerini tarih sırasıyla hesaplar.
+* **İstisnai Fon Tasfiyesi Desteği:** Tasfiye sürecine giren ve lot/birim fiyat olmaksızın yalnızca nakit ödemesi yapılan fonların `BITEN_ISLEMLER` sekmesine temiz biçimde arşivlenmesini sağlar.
+* **Yerleşik Yönetim Paneli ve Otomasyonlar:** `ADMIN_TOKEN` korumalı canlı test/durum paneli, `onEdit` otomatik kategori eşleştirme, günlük varlık arşivi, aylık performans mühürleme ve otomatik Google Drive yedekleme.
 
 ---
 
-## Kurulum Rehberi (Adım Adım)
+## Kurulum Adımları
 
-Kurulum iki parçadan oluşur: **1) Veriyi çeken sunucu (`app.py`)** ve **2) Tablonuza bağlanan komut dosyası (`apps_script.js`)**.
+### 1. API Sunucusunu Dağıtma (Render)
+1. Bu depoyu kendi GitHub hesabınıza **Fork** edin.
+2. [Render](https://render.com/) üzerinde yeni bir **Web Service** oluşturup repoyu bağlayın:
+   * **Build Command:** `pip install -r requirements.txt`
+   * **Start Command:** `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60`
+3. **Environment Variables** sekmesinden aşağıdaki değişkeni ekleyin:
+   * `ADMIN_TOKEN`: API ve yönetim paneli erişimi için güçlü bir gizli anahtar belirleyin.
 
-### 1. Adım: Sunucuyu Başlatma (3 Alternatif Yöntem)
-
-#### Seçenek A: Render ile Ücretsiz ve Tek Tıkla Kurulum *(Önerilen)*
-1. Sayfanın üstündeki **Deploy to Render** butonuna tıklayın ve GitHub hesabınızla giriş yaparak servisi oluşturun. *(Depodaki `.python-version` dosyası Python `3.11.11` sürümünü otomatik seçerek kurulumu ~40 saniyede tamamlar.)*
-2. Render panelinde servisinizin **Environment** sekmesine girin ve **`ADMIN_TOKEN`** adında bir değişken ekleyip karşısına güçlü bir şifre yazın (Türkçe karakter ve özel işaret kullanabilirsiniz).
-3. Sayfanın üstündeki `https://sizin-servisiniz.onrender.com` adresini kopyalayın. Tarayıcıdan sonuna `/health` ekleyerek açtığınızda `"status": "ok"` görüyorsanız sunucunuz hazırdır.
-
-#### Seçenek B: Alternatif Bulut Platformları *(Railway, Koyeb, Fly.io veya VPS)*
-Herhangi bir Python destekli bulut sunucuda veya kendi Linux VPS'inizde doğrudan Gunicorn ile çalıştırabilirsiniz:
-```bash
-git clone [https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git)
-cd tefas-sheets-bridge
-pip install -r requirements.txt
-export ADMIN_TOKEN="guclu-sifreniz"
-gunicorn app:app --bind 0.0.0.0:5000 --workers 1 --threads 4
-```
-
-#### Seçenek C: Yerel Bilgisayarda Çalıştırma *(Test & Geliştirme)*
-```bash
-git clone [https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git)
-cd tefas-sheets-bridge
-pip install -r requirements.txt
-python app.py
-```
-*(Sunucu `http://localhost:5000` adresinde başlar. Not: Google E-Tablolar bulutta çalıştığı için yerel bilgisayarınızdaki `localhost` adresine doğrudan erişemez; E-Tablo bağlantısı için Seçenek A veya B gereklidir.)*
-
----
-
-### 2. Adım: Google E-Tabloya Komut Dosyasını Ekleme
-
-1. Google E-Tablonuzu açın ve üst menüden **Uzantılar > Apps Komut Dosyası (Apps Script)** yolunu izleyin.
-2. Editördeki mevcut varsayılan kodları silin ve bu depodaki [`apps_script.js`](apps_script.js) dosyasının tamamını yapıştırın.
-3. Kodun en üstündeki `CONFIG` bölümünde yalnızca şu iki satırı kendi bilgilerinizle doldurun:
+### 2. Google E-Tablo Şablonunu Bağlama
+1. **[Google E-Tablo Şablonunu Kopyala](https://docs.google.com/spreadsheets/d/1C_ncQ3jX0vyX1AjQeAC0JTJuCT4a6Xe8QDagC3TXJLg/copy)** bağlantısına tıklayarak tabloyu kendi Drive hesabınıza kopyalayın.
+2. Tabloda **Uzantılar > Apps Script** ekranını açın ve `apps_script.js` dosyasındaki `CONFIG` bloğunu düzenleyin:
    ```javascript
-   API_URL: "[https://sizin-servisiniz.onrender.com/](https://sizin-servisiniz.onrender.com/)",
-   API_KEY: "Render'da ADMIN_TOKEN olarak belirlediğiniz şifre",
+   var CONFIG = {
+     API_URL: "[https://SIZIN-SERVIS-ADINIZ.onrender.com/](https://SIZIN-SERVIS-ADINIZ.onrender.com/)",
+     API_KEY: "RENDER_ADMIN_TOKEN_DEGERINIZ",
+     ...
+   };
    ```
-4. `Ctrl + S` ile kaydedin ve Google E-Tablo sekmesine dönüp sayfayı yenileyin (`F5`). Üst menüye **`📊 TEFAS Portföy`** sekmesi eklenecektir.
+3. Kaydedip tabloyu yenileyin; üst menüde **📊 Portföy Yöneticisi** menüsü aktif olacaktır.
+
+### 3. Önerilen Zamanlayıcılar (Apps Script Triggers)
+Apps Script sol menüsündeki **Tetikleyiciler (Triggers)** bölümünden aşağıdaki zamanlanmış görevleri ekleyebilirsiniz *(gece `02:00–08:00` arası otomatik uyku tasarrufu dahildir)*:
+* `apiUyandir`: Her 10 veya 15 dakikada bir (Render ücretsiz katman uyku modunu önlemek için)
+* `otomatikYenile`: Saatlik (fiyatları canlı güncellemek için)
+* `gunlukKayit`: Günlük `18:00–19:00` arası (`ARSIV` sekmesine günlük kapanış kaydı)
+* `otomatikYedekAlVeTemizle`: Haftalık (Drive'da son 7 günün kopyasını tutar)
 
 ---
 
-### 3. Adım: Otomatik Tetikleyicileri (Triggers) Kurma
+## Özel E-Tablo Formülleri
 
-Ücretsiz bulut sunucuların 15 dakika işlem yapılmadığında uykuya geçmesini önlemek ve fiyatların arka planda otomatik güncellenmesi için Apps Script sol menüsünden **Tetikleyiciler (Saat ikonu) > + Tetikleyici Ekle** adımlarını izleyin:
-
-| Çalıştırılacak İşlev | Etkinlik Kaynağı | Zaman Türü / Aralık | Amacı |
-| :--- | :--- | :--- | :--- |
-| **`apiUyandir`** | Zamana dayalı | Dakika zamanlayıcısı → **10 dakikada bir** | Sunucuyu uyanık tutar (Gece 02:00–08:00 arası otomatik durur) |
-| **`otomatikYenile`** | Zamana dayalı | Saat zamanlayıcısı → **Saatte bir** | Tablodaki fiyatları otomatik yeniler |
-| **`gunlukKayit`** *(İsteğe bağlı)* | Zamana dayalı | Gün zamanlayıcısı → **18:00 - 19:00** | Piyasa kapanışında günlük net varlığı arşive kaydeder |
-| **`otomatikYedekAlVeTemizle`** *(İsteğe bağlı)* | Zamana dayalı | Gün zamanlayıcısı → **23:00 - 00:00** | Tablonun yedeğini Google Drive'a alır (7 günden eskileri siler) |
-
----
-
-## Seviye 1: Temel Kullanım Formülleri (Sadece Fiyat & Değişim)
-
-Hiçbir ek sayfa oluşturmadan fon kodlarınızı `A2:A6` aralığına alt alta yazıp yan sütunlara şu formülleri girmeniz yeterlidir:
-
-```excel
-=FON_TOPLU_CEK(A2:A6; "fiyat"; $Y$1)
-=FON_TOPLU_CEK(A2:A6; "degisim"; $Y$1)
-```
-
-### Alternatif Formül Yazımları
-
-- **Yatay veya Tek Hücre Kullanımı:**
-  ```excel
-  =FON_TOPLU_CEK(A2:E2; "fiyat"; $Y$1)
-  =FON_TOPLU_CEK(A2; "fiyat"; $Y$1)
-  ```
-- **Hata Korumalı Değer Hesaplama (Önerilen):**
-  Yanlış kod girildiğinde (`"KOD YOK"`) veya kesinti anında (`"Hata!"`) toplam portföy hücresinin `#VALUE!` hatası vermemesi için çarpım sütununda şu formülü kullanın (`B2`: Fiyat, `C2`: Adet):
-  ```excel
-  =EĞER(ESAYIYSA(B2); B2*C2; 0)
-  ```
-  *veya metin uyarısı göstermek için:*
-  ```excel
-  =EĞER(N(B2)>0; B2*C2; "FİYAT BEKLENİYOR")
-  ```
-- **Manuel Canlı Yenileme:** Üst menüden **📊 TEFAS Portföy > 🔄 Fiyatları Yenile (Canlı)** butonuna bastığınızda hem Google Sheets önbelleği hem de sunucu önbelleği atlanarak (`force=1`) TEFAS'tan anlık veri çekilir.
-
----
-
-## Seviye 2: Tam Portföy Yönetim Motoru (İsteğe Bağlı Modüller)
-
-Parçalı fon alım-satımlarında gerçek maliyetinizi takip etmek, satıp bitirdiğiniz fonları ana tablodan temizlemek ve günlük/aylık varlık grafiği tutmak isterseniz aşağıdaki sayfa yapısını oluşturabilirsiniz. Sayfa adlarını ve hücre koordinatlarını `apps_script.js` içindeki `CONFIG.SHEETS` ve `CONFIG.CELLS` alanlarından kendi tablonuza göre değiştirebilirsiniz.
-
-### 1. Sayfa ve Sütun Düzeni
-
-| Sayfa Adı | İşlevi | Sütun Yapısı |
+| Formül | Açıklama | Örnek Kullanım |
 | :--- | :--- | :--- |
-| **`ANA_SAYFA`** | Ana portföy özeti | `A`: Fon Kodu • `W`: Fon Kategorisi • `Y1`: Yenileme Tetikleyici Hücresi |
-| **`DATA`** | Aktif alış/satış işlem defteri | `A`: Tarih • `B`: Fon Kodu • `C`: İşlem Tipi (`Alış` / `Satış`) • `D`: Adet • `E`: Birim Fiyat • `F`: Tutar • `G`: Kategori |
-| **`BITEN_ISLEMLER`** | Bakiyesi sıfırlanan fonlar | `DATA` sayfası ile birebir aynı 7 sütun yapısı |
-| **`ARSIV`** | Günlük varlık & aylık performans | `A:F`: Tarih, Brüt, Borç, Net (TRY), Net (USD), USD Kuru<br>`J:M`: Ay, Saf Getiri, Brüt XIRR, Net XIRR |
-| **`XIRR_LOG`** | İç verim oranı (XIRR) sayfası | `J2`: Brüt XIRR • `K2`: Net XIRR |
-
-### 2. Portföy Modüllerinin Kullanımı
-
-- **FIFO Maliyet Formülü:** Aktif ve kapanan tüm işlemleri tarih sırasına koyar, satılan lotları ilk giren lotlardan düşerek elinizde kalan payların gerçek ağırlıklı ortalama maliyetini hesaplar:
-  ```excel
-  =FIFO_MALIYET(A2; DATA!A2:G; BITEN_ISLEMLER!A2:G)
-  ```
-- **Otomatik Kategori ve Tarih (`onEdit`):** `DATA` sayfasında `B` sütununa bir fon kodu yazdığınızda, `A` sütunu boşsa bugünün tarihini atar ve `ANA_SAYFA` `W` sütunundaki kategoriyi bulup `G` sütununa otomatik yazar.
-- **Bitenleri Arşivle (`bitenleriArsivle`):** Menüden çalıştırıldığında net adedi sıfırlanmış (`0`) fonlara ait tüm satırları `BITEN_ISLEMLER` sekmesine taşır ve `DATA` defterini sadeleştirir.
-- **Günlük Kayıt & Aylık Mühür (`gunlukKayit` / `aylikPerformansKaydet`):** `ANA_SAYFA` üzerindeki net varlık (`P13`), brüt varlık (`L4`), borç (`M31`) ve dolar kuru (`N2`) değerlerini okuyarak `ARSIV` sekmesine tarih damgalı olarak ekler (aynı gün mükerrer kayıt atılmasını engeller).
-- **Google Drive Yedekleme (`otomatikYedekAlVeTemizle`):** Google Drive'ınızda `"TEFAS Portföy Yedekleri"` klasörü oluşturur, tablonun kopyasını alır ve 7 günden eski yedekleri otomatik olarak çöp kutusuna taşır.
+| `=FON_TOPLU_CEK(aralik; tip; yenile)` | Fon kodları aralığı için toplu canlı fiyat (`"fiyat"`) veya günlük yüzde değişim (`"degisim"`) çeker. | `=FON_TOPLU_CEK(B1:E1; "fiyat"; $Y$1)` |
+| `=VERI_ZAMANI(aralik; yenile)` | Fonların en son canlı güncellendiği tarih ve saati döndürür. | `=VERI_ZAMANI(B1:E1; $Y$1)` |
+| `=FIFO_MALIYET(kod; data; biten)` | FIFO yöntemiyle elde kalan lotların ağırlıklı ortalama birim maliyetini hesaplar. | `=FIFO_MALIYET(B1; DATA!$A$2:$G; BITEN_ISLEMLER!$A$2:$G)` |
 
 ---
 
-## Sunucu Ortam Değişkenleri (Environment Variables)
+## Önerilen Stopaj & Vergi Takip Rehberi
 
-Sunucunun davranışını kod değiştirmeden Render **Environment** sekmesinden özelleştirebilirsiniz:
+Yatırım fonlarında stopaj oranları fon türüne ve iktisap tarihine göre mevzuatla değişebildiği için sistem, karmaşık ve hatalı otomatik kesinti varsayımları yerine **gerçekleşen nakit akışı** prensibini uygular:
 
-| Değişken | Varsayılan | Açıklama |
+1. **Gerçekleşen Satışlar (`DATA` ve `BITEN_ISLEMLER`):**
+   * Satış satırında **`TUTAR` (`F` sütunu)** alanına aracı kurum/banka hesabınıza **net yatan tutarı** girin (stopaj zaten satış anında kesilmiştir).
+   * Kesilen vergi tutarını ayrı bir bilgi sütunu olan **`STOPAJ` (`H` sütunu)** alanına yazın. Bu sütun yalnızca toplam ödenen vergiyi raporlamak içindir; net kâr formüllerinden ikinci kez düşülmez.
+2. **Açık Pozisyonlar İçin Tahmini Vergi (Opsiyonel):**
+   * Henüz satılmamış fonların olası çıkış vergisini görmek isterseniz, yalnızca pozitif kâr (`Güncel Değer - Maliyet > 0`) üreten açık fonlar için ilgili kategori oranıyla çarpan bir bilgi hücresi (`ANA_SAYFA!J15`) kullanabilirsiniz.
+3. **İstisnai Tasfiye İşlemleri:**
+   * Tasfiye sürecine giren fonlarda `ADET` ve `FİYAT` alanlarını boş bırakıp tahsil edilen nakit tutarı **`MANUEL` (`I` sütunu)** alanına girin. Tasfiye tamamlandığında fon kodunu `ANA_SAYFA` üst satırından kaldırıp **📊 Portföy Yöneticisi > 🧹 Bitenleri Arşivle** çalıştırın.
+
+---
+
+## Periyodik Tablo Bakımı
+
+Tablo içindeki **`SİSTEM_NOTLARI`** sekmesinde tüm hücre koordinatlarıyla birlikte periyodik bakım adımları yer alır:
+* **Her Ayın 1'inde:** `PORTFÖY_DETAY` sağ üst tablosunda (`AC2`, `AE2:AE6`, `AF2`) önceki ayın kapanış değerlerini **Değer Olarak (`Ctrl+Shift+V`)** yeni ayın başlangıç tabanına devredin.
+* **Her Ayın 3'ünde:** `ANA_SAYFA!B27:C27` hücrelerine güncel TÜİK ve ENAG aylık enflasyon oranlarını girin.
+* **Ay Sonu Kapanışta:** Menüden **📆 Aylık Performans Mühürle** çalıştırın.
+* **Yılbaşı Devrinde (1 Ocak):** `PORTFÖY_DETAY!B2:B6` kategori milatlarını ve `ANA_SAYFA!G16` / `AB2` yılbaşı sermaye değerlerini güncelleyip en son `ANA_SAYFA!AB1` tarihini yeni yıla çevirin.
+
+---
+
+## API Uç Noktaları
+
+Tüm veri ve yönetim uç noktaları `X-Api-Key` başlığı veya `?token=` parametresi ile korunur (yalnızca `/health` genel durum kontrolüne açıktır):
+
+| Uç Nokta | Yöntem | Açıklama |
 | :--- | :--- | :--- |
-| `ADMIN_TOKEN` | *(Boş)* | **Önerilen:** Web panelini ve tüm API uç noktalarını kilitleyen erişim anahtarı |
-| `CACHE_TTL_SEC` | `900` | Sunucu RAM önbellek süresi (saniye cinsinden, varsayılan 15 dakika) |
-| `DEFAULT_FUNDS` | `AFT,GUH,KZL,GTL,AK3` | Web panelinde hızlı test butonları olarak görünen örnek fon kodları |
-| `LOOKBACK_DAYS` | `15` | Uzun resmi tatiller ve hafta sonları için geriye dönük taranacak gün sayısı |
-| `MAX_FUNDS_PER_REQUEST` | `50` | Tek istekte sorgulanabilecek maksimum fon kodu sayısı |
-| `RATE_LIMIT_PER_MIN` | `60` | Kimlik doğrulamalı IP başına dakikalık maksimum istek sınırı |
-| `UNAUTH_RATE_LIMIT_PER_MIN` | `20` | `ADMIN_TOKEN` kapalıyken IP başına dakikalık maksimum istek sınırı |
-| `APP_TITLE` | `TEFAS SHEETS BRIDGE` | Web kontrol panelinde görünen ana başlık |
-| `APP_SUBTITLE` | `Açık Kaynak TEFAS Veri Köprüsü...` | Web kontrol panelinde görünen alt başlık |
+| `/health` | `GET` | Sunucu ayakta kalma (Keep-Alive) ve temel sağlık kontrolü |
+| `/toplu_fiyat?kodlar=GTL,KZL` | `GET` | Virgülle ayrılmış fon kodları için son birim fiyatları döndürür (`&force=1` önbelleği yeniler) |
+| `/toplu_degisim?kodlar=GTL,KZL` | `GET` | Virgülle ayrılmış fon kodları için günlük getiri oranlarını döndürür |
+| `/api/sistem_durumu` | `GET` | Önbellek istatistikleri, çalışma süresi ve yapılandırma özeti |
+| `/api/panel_test` | `POST` | Yönetim paneli üzerinden canlı fon sorgulama testi |
 
 ---
 
-## API Uç Noktaları ve Hata Mesajları
+## Lisans
 
-| Metod | Uç Nokta | Parametreler | Açıklama |
-| :--- | :--- | :--- | :--- |
-| `GET` | `/` | — | Web Kontrol Paneli ve Canlı Test Laboratuvarı |
-| `GET` | `/health` | — | Sade çalışma durumu, sürüm ve uptime kontrolü |
-| `GET` | `/toplu_fiyat` | `kodlar`, `force` (`0`/`1`) | Güncel birim fiyatları JSON olarak döndürür |
-| `GET` | `/toplu_degisim` | `kodlar`, `force` (`0`/`1`) | Son iki iş günü arasındaki günlük değişim oranlarını döndürür |
-| `GET` | `/api/panel_test` | `kodlar`, `force` (`0`/`1`) | Panel arayüzü için bülten tarihi ve kaynak bilgili detaylı yanıt |
-| `GET` | `/api/sistem_durumu` | — | Uptime, RAM kullanımı, önbellek durumu ve son 12 istek kaydı |
-| `POST` | `/api/cache_temizle` | `X-Api-Key` başlığı | Sunucu RAM önbelleğini sıfırlar |
-
-### Hücrede Görünebilecek Mesajların Anlamı
-
-- **`KOD YOK`:** Yazdığınız kod TEFAS (`YAT`, `EMK`, `BYF`) kayıtlarında bulunamadı. Yazım hatası olup olmadığını kontrol edin.
-- **`YETKİSİZ (403)`:** Sunucudaki `ADMIN_TOKEN` ile `apps_script.js` içindeki `CONFIG.API_KEY` eşleşmiyor. Başında/sonunda boşluk kalmadığından emin olun.
-- **`HATA` / `Hata!`:** TEFAS geçici olarak yanıt vermiyor ve bu fon için 6 saatlik yedek önbellekte henüz kayıt bulunmuyor. TEFAS erişimi düzeldiğinde otomatik güncellenecektir.
-
----
-
-## Sıkça Sorulan Sorular (SSS)
-
-- **Portföy bakiyelerim veya alım-satım bilgilerim dışarıya gönderiliyor mu?**
-  Hayır. Sunucuya yalnızca fon kodları (`AFT,GUH` gibi) gönderilir. Adet, maliyet ve bakiye bilgileriniz tamamen kendi Google E-Tablonuzda kalır.
-- **Hafta sonu veya resmi tatillerde neden fiyat değişmiyor?**
-  TEFAS yalnızca iş günlerinde bülten yayınlar. Sistem son 15 iş gününü taradığı için tatil günlerinde açıklanan son geçerli bülten fiyatını ve o günkü değişim oranını göstermeye devam eder.
-- **Otomatik testleri kendi bilgisayarımda nasıl çalıştırabilirim?**
-  Depo kök dizininde `pytest -v` komutunu çalıştırarak önbellek, kısmi kesinti, yetkilendirme ve hız sınırı birim testlerini doğrulayabilirsiniz.
-
----
-
-## Güvenlik, Lisans ve İletişim
-
-- **Güvenlik:** Erişim anahtarınız yalnızca HTTP başlığı (`X-Api-Key`) üzerinden iletilir; tarayıcı geçmişinde veya sunucu erişim kayıtlarında görünmez.
-- **Geliştirici:** Haktan Eren Koçan ([haktanerenkocan@gmail.com](mailto:haktanerenkocan@gmail.com))
-- **Lisans:** [GNU Affero General Public License v3.0 (AGPL-3.0)](LICENSE) — Kişisel kullanım ve açık kaynak geliştirme tamamen serbesttir; ağ üzerinden hizmet olarak sunulan türev çalışmalarda kaynak kodun açık tutulması zorunludur.
-
-> **Yasal Uyarı:** Bu yazılım yalnızca kişisel portföy takibi ve teknik veri entegrasyonu amacıyla sunulmuştur; herhangi bir yatırım tavsiyesi niteliği taşımaz.
+Bu proje **GNU Affero General Public License v3.0 (`AGPL-3.0`)** ile lisanslanmıştır. Ayrıntılar için `LICENSE` dosyasına bakabilirsiniz.
