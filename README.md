@@ -1,11 +1,12 @@
 # TEFAS Sheets Bridge & Portföy Yönetim Sistemi (PYS) — `v7.1.0`
 
-![Version](https://img.shields.io/badge/version-v7.1.0-blue)
-![Python](https://img.shields.io/badge/python-3.10%2B-green)
-![License](https://img.shields.io/badge/license-AGPL--3.0-orange)
-![Platform](https://img.shields.io/badge/platform-Google%20Sheets%20%7C%20Flask%20%7C%20Gunicorn-lightgrey)
+[![Version](https://img.shields.io/badge/version-v7.1.0-blue)](https://github.com/KULLANICI_ADINIZ/tefas-sheets-bridge/releases)
+[![Data Source: pytefas](https://img.shields.io/badge/data%20source-pytefas-009688?logo=python&logoColor=white)](https://github.com/burakbayramin/pytefas)
+[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-orange)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Google%20Sheets%20%7C%20Flask%20%7C%20Gunicorn-lightgrey)](#sistem-mimarisi)
 
-**TEFAS Sheets Bridge**, Türkiye Elektronik Fon Alım Satım Platformu (TEFAS) fon verilerini **Python (Flask / Gunicorn)** tabanlı hafif bir ara katman API üzerinden **Google E-Tablolar (Google Sheets)** çalışma kitabına aktaran; çift katmanlı önbellek, 20 saniyelik yürütme bütçesi, FIFO maliyet motoru ve otomatik arşivleme özelliklerine sahip açık kaynaklı portföy yönetim sistemidir.
+**TEFAS Sheets Bridge**, Türkiye Elektronik Fon Alım Satım Platformu (TEFAS) fon verilerini açık kaynaklı **[pytefas](https://github.com/burakbayramin/pytefas)** kütüphanesi ve **Python (Flask / Gunicorn)** tabanlı hafif bir ara katman API üzerinden **Google E-Tablolar (Google Sheets)** çalışma kitabına aktaran; çift katmanlı önbellek, 20 saniyelik yürütme bütçesi, FIFO maliyet motoru ve otomatik arşivleme özelliklerine sahip açık kaynaklı portföy yönetim sistemidir.
 
 ---
 
@@ -20,13 +21,14 @@
    - [Seçenek C: Docker ile Çalıştırma](#seçenek-c-docker-ile-çalıştırma)
    - [Seçenek D: VPS (Ubuntu/Debian + systemd) veya Railway / Fly.io](#seçenek-d-vps-ubuntudebian--systemd-veya-railway--flyio)
 5. [Ortam Değişkenleri (Environment Variables)](#ortam-değişkenleri-environment-variables)
-6. [Google E-Tablo Yapılandırması ve Zamanlayıcılar](#google-e-tablo-yapılandırması-ve-zamanlayıcılar)
-7. [Özel E-Tablo Formülleri ve Menü Araçları](#özel-e-tablo-formülleri-ve-menü-araçları)
-8. [API Uç Noktaları ve Örnek Yanıtlar](#api-uç-noktaları-ve-örnek-yanıtlar)
-9. [Stopaj, Vergi ve İstisnai Fon Tasfiyesi Rehberi](#stopaj-vergi-ve-istisnai-fon-tasfiyesi-rehberi)
-10. [Periyodik Tablo Bakım Takvimi](#periyodik-tablo-bakım-takvimi)
-11. [Sorun Giderme ve Sıkça Sorulan Sorular (SSS)](#sorun-giderme-ve-sıkça-sorulan-sorular-sss)
-12. [Güvenlik ve Lisans](#güvenlik-ve-lisans)
+6. [Web Kontrol Paneli ve Canlı Teşhis](#web-kontrol-paneli-ve-canlı-teşhis)
+7. [Google E-Tablo Yapılandırması ve Zamanlayıcılar](#google-e-tablo-yapılandırması-ve-zamanlayıcılar)
+8. [Özel E-Tablo Formülleri ve Menü Araçları](#özel-e-tablo-formülleri-ve-menü-araçları)
+9. [API Uç Noktaları ve Örnek Yanıtlar](#api-uç-noktaları-ve-örnek-yanıtlar)
+10. [Stopaj, Vergi ve İstisnai Fon Tasfiyesi Rehberi](#stopaj-vergi-ve-istisnai-fon-tasfiyesi-rehberi)
+11. [Periyodik Tablo Bakım Takvimi](#periyodik-tablo-bakım-takvimi)
+12. [Sorun Giderme ve Sıkça Sorulan Sorular (SSS)](#sorun-giderme-ve-sıkça-sorulan-sorular-sss)
+13. [Teşekkürler, Güvenlik ve Lisans](#teşekkürler-güvenlik-ve-lisans)
 
 ---
 
@@ -37,13 +39,13 @@
 │   Google E-Tablolar       │ ──────────────────────────► │   Python API (Flask/Gunicorn)│
 │  (ANA_SAYFA, DATA, ARSIV) │                             │  • Bellek İçi Önbellek (TTL) │
 └─────────────┬─────────────┘                             │  • Rate Limit & Token Koruma │
-              │                                           │  • Yönetim & Test Paneli     │
+              │                                           │  • Web Kontrol & Test Paneli │
               ▼                                           └──────────────┬───────────────┘
 ┌───────────────────────────┐                                            │
 │   Google Apps Script      │                                            ▼
 │  • 15 dk Taze Cache       │                             ┌──────────────────────────────┐
-│  • 6 sa Fon Bazlı Kalkan  │                             │        TEFAS Veri Kaynağı    │
-│  • 20 sn Süre Bütçesi     │                             │      (pytefas / Resmi Akış)  │
+│  • 6 sa Fon Bazlı Kalkan  │                             │       pytefas Crawler        │
+│  • 20 sn Süre Bütçesi     │                             │    (Resmi TEFAS Veri Akışı)  │
 │  • FIFO & Arşiv Motoru    │                             └──────────────────────────────┘
 └───────────────────────────┘
 ```
@@ -59,7 +61,7 @@
 
 ```text
 tefas-sheets-bridge/
-├── app.py                  # Ana Flask API sunucusu, önbellek yönetimi ve web test paneli
+├── app.py                  # Ana Flask API sunucusu, pytefas köprüsü, önbellek ve web test paneli
 ├── apps_script.js          # Google E-Tablolar özel formülleri, FIFO motoru ve otomasyonlar
 ├── requirements.txt        # Python bağımlılıkları (Flask, Gunicorn, pytefas vb.)
 ├── tests/                  # Otomatik birim ve uç nokta testleri (CI)
@@ -197,6 +199,15 @@ Ardından Nginx veya Caddy ile SSL (HTTPS) ters vekili (reverse proxy) tanımlay
 
 ---
 
+## Web Kontrol Paneli ve Canlı Teşhis
+
+Sunucu kök adresine (`https://SIZIN-SERVIS-ADINIZ.onrender.com/`) tarayıcıdan girdiğinizde yerleşik **Web Kontrol Paneli** açılır:
+* **Sistem Telemetrisi:** Sunucunun anlık bellek (RAM) tüketimini, kesintisiz çalışma süresini (uptime) ve bellek içi önbellekteki kayıt sayısını gösterir.
+* **Canlı Log Akışı:** Son API isteklerini, önbellek isabetlerini ve TEFAS bağlantı durumunu gerçek zamanlı izlemenizi sağlar.
+* **Canlı Fon Test Laboratuvarı:** `ADMIN_TOKEN` anahtarınızı girerek Google E-Tablolar'a geçmeden önce herhangi bir fon kodunu (`GTL`, `KZL`, `AFT` vb.) doğrudan tarayıcı üzerinden test edebilirsiniz.
+
+---
+
 ## Google E-Tablo Yapılandırması ve Zamanlayıcılar
 
 ### `CONFIG` Parametreleri (`apps_script.js`)
@@ -243,10 +254,11 @@ Kimlik doğrulama aktifken (`ADMIN_TOKEN` doluysa) tüm veri uç noktalarına `X
 
 | Uç Nokta | Metod | Yetki | Açıklama |
 | :--- | :--- | :--- | :--- |
+| `/` | `GET` | Herkese Açık (İşlem için Token) | Yerleşik Web Kontrol Paneli ve canlı fon test arayüzü. |
 | `/health` | `GET` | Herkese Açık | Sunucu sağlık ve ayakta kalma (Keep-Alive) kontrolü. |
 | `/toplu_fiyat?kodlar=GTL,KZL` | `GET` | `X-Api-Key` | Virgülle ayrılmış fon kodlarının son birim fiyatlarını döndürür. `&force=1` ile önbellek yenilenir. |
 | `/toplu_degisim?kodlar=GTL,KZL` | `GET` | `X-Api-Key` | Virgülle ayrılmış fon kodlarının günlük yüzde değişim oranlarını döndürür. |
-| `/api/sistem_durumu` | `GET` | `X-Api-Key` | Önbellekteki kayıt sayısı, çalışma süresi (uptime) ve yapılandırma özeti. |
+| `/api/sistem_durumu` | `GET` | `X-Api-Key` | Önbellekteki kayıt sayısı, çalışma süresi (uptime), RAM kullanımı ve yapılandırma özeti. |
 | `/api/panel_test` | `POST` | `X-Api-Key` | Web yönetim paneli üzerinden canlı fon sorgulama testi. |
 
 ### Örnek İstek ve Yanıtlar
@@ -324,7 +336,9 @@ Tablo içindeki **`SİSTEM_NOTLARI`** sekmesinde tüm hücre koordinatlarıyla k
 
 ---
 
-## Güvenlik ve Lisans
+## Teşekkürler, Güvenlik ve Lisans
 
+* **Veri Sağlayıcı Kütüphane:** Bu projenin TEFAS veri çekme katmanı, açık kaynaklı **[pytefas](https://github.com/burakbayramin/pytefas)** kütüphanesi üzerine inşa edilmiştir. Projeye katkılarından dolayı `pytefas` geliştiricilerine teşekkür ederiz.
+* **Geliştirme Şeffaflığı:** Bu yazılımın mimari tasarımı, hata ayıklama süreçleri ve dokümantasyonu yapay zeka araçlarından destek alınarak geliştirilmiştir.
 * **Gizlilik:** Kişisel portföy verileriniz yalnızca kendi Google Drive hesabınızdaki E-Tablo içinde tutulur; API sunucusu hiçbir kullanıcı işlemi veya bakiye verisi kaydetmez, yalnızca anlık fon fiyatı sorgularına aracılık eder.
 * **Lisans:** Bu yazılım **GNU Affero General Public License v3.0 (`AGPL-3.0`)** ile lisanslanmıştır. Kaynak kodunu değiştiren veya ağ üzerinden hizmet olarak sunan türev çalışmaların da aynı lisans altında açık kaynak paylaşılması zorunludur.
