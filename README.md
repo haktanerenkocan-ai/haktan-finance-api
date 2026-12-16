@@ -1,12 +1,14 @@
 # TEFAS Sheets Bridge & Portföy Yönetim Sistemi (PYS) — `v7.1.0`
 
-[![Version](https://img.shields.io/badge/version-v7.1.0-blue)](https://github.com/KULLANICI_ADINIZ/tefas-sheets-bridge/releases)
-[![Data Source: pytefas](https://img.shields.io/badge/data%20source-pytefas-009688?logo=python&logoColor=white)](https://github.com/burakbayramin/pytefas)
+[![Version](https://img.shields.io/badge/version-v7.1.0-blue)](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge/releases)
+[![Data Source: pytefas](https://img.shields.io/badge/data%20source-pytefas-009688?logo=python&logoColor=white)](https://github.com/mirzazad/pytefas)
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-orange)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Google%20Sheets%20%7C%20Flask%20%7C%20Gunicorn-lightgrey)](#sistem-mimarisi)
 
-**TEFAS Sheets Bridge**, Türkiye Elektronik Fon Alım Satım Platformu (TEFAS) fon verilerini açık kaynaklı **[pytefas](https://github.com/burakbayramin/pytefas)** kütüphanesi ve **Python (Flask / Gunicorn)** tabanlı hafif bir ara katman API üzerinden **Google E-Tablolar (Google Sheets)** çalışma kitabına aktaran; çift katmanlı önbellek, 20 saniyelik yürütme bütçesi, FIFO maliyet motoru ve otomatik arşivleme özelliklerine sahip açık kaynaklı portföy yönetim sistemidir.
+**TEFAS Sheets Bridge**, Türkiye Elektronik Fon Alım Satım Platformu (TEFAS) fon verilerini açık kaynaklı **[pytefas](https://github.com/mirzazad/pytefas)** kütüphanesi ve **Python (Flask / Gunicorn)** tabanlı hafif bir ara katman API üzerinden **Google E-Tablolar (Google Sheets)** çalışma kitabına aktaran; çift katmanlı önbellek, 20 saniyelik yürütme bütçesi, FIFO maliyet motoru ve otomatik arşivleme özelliklerine sahip açık kaynaklı portföy yönetim sistemidir.
+
+[![Deploy to Render](https://render.com/images/deploy-to-render-button.svg)](https://render.com/deploy?repo=https://github.com/haktanerenkocan-ai/tefas-sheets-bridge)
 
 ---
 
@@ -75,7 +77,7 @@ tefas-sheets-bridge/
 
 Kod yazmadan veya sıfırdan sayfa tasarlamadan sistemi kullanmak için hazır şablonu kopyalayabilirsiniz:
 
-1. **API Sunucusunu Başlatın:** Depoyu GitHub hesabınıza **Fork** edin ve [Render](https://render.com/) üzerinde ücretsiz bir **Web Service** açarak dağıtın *(detaylar aşağıda [Seçenek A](#seçenek-a-render-önerilen-ücretsiz-bulut) adımında)*.
+1. **API Sunucusunu Başlatın:** Sayfanın üstündeki **Deploy to Render** butonunu kullanın veya depoyu GitHub hesabınıza **Fork** edip [Render](https://render.com/) üzerinde ücretsiz bir **Web Service** açarak dağıtın *(detaylar aşağıda [Seçenek A](#seçenek-a-render-önerilen-ücretsiz-bulut) adımında)*.
 2. **Hazır E-Tablo Şablonunu Kopyalayın:**
    👉 **[Google E-Tablo Şablonunu Kopyala (Make a Copy)](https://docs.google.com/spreadsheets/d/1C_ncQ3jX0vyX1AjQeAC0JTJuCT4a6Xe8QDagC3TXJLg/copy)**
 3. **API Bilgilerini Bağlayın:** Kopyaladığınız tabloda **Uzantılar > Apps Script** menüsünü açın, en üstteki `CONFIG` bölümüne kendi sunucu adresinizi ve şifrenizi girip kaydedin:
@@ -95,20 +97,19 @@ Kod yazmadan veya sıfırdan sayfa tasarlamadan sistemi kullanmak için hazır �
 API katmanı standart bir Python WSGI uygulamasıdır (`app:app`). Bulut servislerinde, yerel bilgisayarınızda, Docker konteynerinde veya kendi VPS sunucunuzda çalıştırabilirsiniz.
 
 ### Seçenek A: Render (Önerilen Ücretsiz Bulut)
-1. Bu repoyu kendi GitHub hesabınıza **Fork** edin.
-2. Render panelinden **New + > Web Service** seçip repoyu bağlayın:
+1. Sayfanın üstündeki **Deploy to Render** butonuna tıklayın veya repoyu kendi GitHub hesabınıza **Fork** edip Render panelinden **New + > Web Service** seçerek bağlayın:
    * **Runtime:** `Python 3`
    * **Build Command:** `pip install -r requirements.txt`
    * **Start Command:** `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 60`
-3. **Environment Variables** sekmesine `ADMIN_TOKEN` değişkenini ekleyin ve güçlü bir parola tanımlayın.
-4. Dağıtım tamamlandığında verilen `https://....onrender.com` adresini Google Sheets Apps Script içindeki `CONFIG.API_URL` alanına yapıştırın.
+2. **Environment Variables** sekmesine `ADMIN_TOKEN` değişkenini ekleyin ve güçlü bir parola tanımlayın.
+3. Dağıtım tamamlandığında verilen `https://....onrender.com` adresini Google Sheets Apps Script içindeki `CONFIG.API_URL` alanına yapıştırın.
 
 ### Seçenek B: Yerel Bilgisayar (Windows / Linux / macOS)
 Geliştirme yapmak, test çalıştırmak veya kendi makinenizden yayınlamak için:
 
 ```bash
 # 1. Depoyu klonlayın
-git clone [https://github.com/KULLANICI_ADINIZ/tefas-sheets-bridge.git](https://github.com/KULLANICI_ADINIZ/tefas-sheets-bridge.git)
+git clone [https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git)
 cd tefas-sheets-bridge
 
 # 2. Sanal ortam (venv) oluşturun ve etkinleştirin
@@ -338,7 +339,7 @@ Tablo içindeki **`SİSTEM_NOTLARI`** sekmesinde tüm hücre koordinatlarıyla k
 
 ## Teşekkürler, Güvenlik ve Lisans
 
-* **Veri Sağlayıcı Kütüphane:** Bu projenin TEFAS veri çekme katmanı, açık kaynaklı **[pytefas](https://github.com/burakbayramin/pytefas)** kütüphanesi üzerine inşa edilmiştir. Projeye katkılarından dolayı `pytefas` geliştiricilerine teşekkür ederiz.
+* **Veri Sağlayıcı Kütüphane:** Bu projenin TEFAS veri çekme katmanı, açık kaynaklı **[pytefas](https://github.com/mirzazad/pytefas)** kütüphanesi üzerine inşa edilmiştir. Projeye katkılarından dolayı `pytefas` geliştiricilerine teşekkür ederiz.
 * **Geliştirme Şeffaflığı:** Bu yazılımın mimari tasarımı, hata ayıklama süreçleri ve dokümantasyonu yapay zeka araçlarından destek alınarak geliştirilmiştir.
 * **Gizlilik:** Kişisel portföy verileriniz yalnızca kendi Google Drive hesabınızdaki E-Tablo içinde tutulur; API sunucusu hiçbir kullanıcı işlemi veya bakiye verisi kaydetmez, yalnızca anlık fon fiyatı sorgularına aracılık eder.
 * **Lisans:** Bu yazılım **GNU Affero General Public License v3.0 (`AGPL-3.0`)** ile lisanslanmıştır. Kaynak kodunu değiştiren veya ağ üzerinden hizmet olarak sunan türev çalışmaların da aynı lisans altında açık kaynak paylaşılması zorunludur.
