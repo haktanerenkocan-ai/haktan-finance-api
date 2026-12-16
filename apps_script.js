@@ -1,51 +1,151 @@
 /**
- * ============================================================================
- * TEFAS SHEETS BRIDGE & PORTFÖY YÖNETİM SİSTEMİ (PYS) — Google Apps Script
- * Sürüm: v7.1.1
+ * TEFAS Sheets Bridge & Portföy Yönetim Motoru (v7.1.1)
+ * Geliştirici: Haktan Eren Koçan (haktanerenkocan@gmail.com)
  * Lisans: GNU Affero General Public License v3.0 (AGPL-3.0)
- * ============================================================================
+ *
+ * Kurulum Notu:
+ * - Kendi kişisel tablonuzda CONFIG.API_URL ve CONFIG.API_KEY alanlarını doldurun.
+ * - Açık kaynak şablon paylaşımında bu iki alanı varsayılan/boş bırakın.
  */
 
-var SCRIPT_VERSION = "v7.1.1";
-
+/* ============================================================
+   0. MERKEZİ YAPILANDIRMA (CONFIG)
+   ============================================================ */
 var CONFIG = {
-  // Dağıttığınız Python API sunucusunun adresi (sonunda / ile)
-  API_URL: "https://SIZIN-SERVIS-ADINIZ.onrender.com/",
-  // Sunucudaki ADMIN_TOKEN ile birebir aynı gizli anahtar
-  API_KEY: "",
+  // 1. API & GÜVENLİK AYARLARI
+  API_URL: "https://SİZİN-RENDER-ADINIZ.onrender.com/",
+  API_KEY: "",                   // Render'da ADMIN_TOKEN olarak belirlediğin şifreyi buraya yaz
+  MENU_NAME: "📊 Portföy Yöneticisi",
+  REFRESH_CELL: "Y1",
 
-  // Süre bütçesi ve ağ ayarları (Google 30 sn özel fonksiyon limitine uygun)
+  // 2. GOOGLE 30 SN SÜRE BÜTÇESİ & ÖNBELLEK AYARLARI
   FIRST_TRY_TIMEOUT_MS: 12000,   // İlk deneme: Render soğuk başlangıç (cold start) için 12 sn
   RETRY_TIMEOUT_MS: 4500,        // Sonraki denemeler: 4.5 sn
-  MAX_TOTAL_BUDGET_MS: 20000,    // Toplam yürütme bütçesi: 20 sn (kalan 10 sn yedek kurtarma için)
-  MAX_RETRIES: 2,
-
-  // İki katmanlı önbellek süreleri (saniye)
+  MAX_TOTAL_BUDGET_MS: 20000,    // Toplam fonksiyon süre bütçesi (20 sn - Google 30 sn limitine karşı)
+  MAX_RETRIES: 3,
+  BASE_RETRY_DELAY: 600,
   FRESH_CACHE_SEC: 900,          // 15 dakika taze önbellek (yalnızca tam canlı çekimde yazılır)
-  BACKUP_CACHE_SEC: 21600,       // 6 saat (21.600 sn) fon bazlı kalkan önbellek
+  BACKUP_CACHE_SEC: 21600,       // 6 saat fon bazlı kalkan önbellek (Google CacheService üst sınırı)
 
-  // Muhasebe tercihi: Nakit temettü/kupon ödemesi kalan lotların maliyetini düşürsün mü?
-  TEMETTU_MALIYET_DUSUR: true,
-
-  // Gece otomatik tetikleyici uyku aralığı (bulut kotası tasarrufu)
-  SLEEP_START_HOUR: 2,
+  // 3. MUHASEBE & OTOMASYON TERCİHLERİ
+  TEMETTU_MALIYET_DUSUR: true,   // Nakit temettü/kupon ödemesi kalan lotların maliyetini düşürsün mü?
+  LOG_LEVEL: 3,                  // 1: ERROR, 2: WARN, 3: INFO, 4: DEBUG
+  SLEEP_START_HOUR: 2,           // Gece 02:00 - 08:00 arası otomatik tetikleyicileri duraklatır
   SLEEP_END_HOUR: 8,
 
-  // Sayfa adları
+  // 4. SAYFA & HÜCRE EŞLEŞTİRMELERİ
   SHEETS: {
-    ANA: "ANA_SAYFA",
+    MAIN: "ANA_SAYFA",
     DATA: "DATA",
-    BITEN: "BITEN_ISLEMLER",
-    ARSIV: "ARSIV",
-    XIRR: "XIRR_LOG",
-    NOTLAR: "SİSTEM_NOTLARI"
-  }
+    ARCHIVE: "ARSIV",
+    CLOSED: "BITEN_ISLEMLER",
+    XIRR: "XIRR_LOG"
+  },
+  CELLS: {
+    NET_WORTH: "P13",            // Net portföy değeri (TRY)
+    GROSS_WORTH: "L4",           // Brüt varlık değeri (TRY)
+    DEBT: "M31",                 // Aktif borç / emanet (TRY)
+    USD_RATE: "N2",              // Güncel USD/TRY kuru
+    PURE_RETURN: "AB8",          // Aylık saf getiri oranı
+    XIRR_GROSS: "J2",            // Brüt XIRR (XIRR_LOG sayfasında)
+    XIRR_NET: "K2"               // Net XIRR (XIRR_LOG sayfasında)
+  },
+
+  // 5. İSTEĞE BAĞLI GOOGLE DRIVE YEDEKLEME AYARLARI (opsiyonel_drive_yedek.gs ile kullanılır)
+  BACKUP_FOLDER_NAME: "PYS Yedek Arşivi",
+  BACKUP_RETENTION_DAYS: 7
 };
 
 var AYLAR_TR = [
   "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran",
   "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"
 ];
+
+function getAuthHeaders() {
+  var headers = {};
+  if (CONFIG.API_KEY && String(CONFIG.API_KEY).trim() !== "") {
+    headers["X-Api-Key"] = encodeURIComponent(String(CONFIG.API_KEY).trim());
+  }
+  return headers;
+}
+
+/* ============================================================
+   1. MENÜ
+   ============================================================ */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu(CONFIG.MENU_NAME)
+    .addItem('🧹 Bitenleri Arşivle', 'bitenleriArsivle')
+    .addItem('📈 Günlük Kayıt Al', 'gunlukKayit')
+    .addItem('📆 Aylık Performans Mühürle', 'aylikPerformansKaydet')
+    .addSeparator()
+    .addItem('🔄 Fiyatları Yenile (Canlı)', 'otomatikYenile')
+    .addItem('⚡ Sunucuyu Uyandır', 'apiUyandir')
+    .addItem('💾 Drive Yedeği Al', 'driveYedekTetikle')
+    .addToUi();
+}
+
+function driveYedekTetikle() {
+  if (typeof otomatikYedekAlVeTemizle === "function") {
+    otomatikYedekAlVeTemizle();
+  } else {
+    SpreadsheetApp.getActiveSpreadsheet().toast(
+      "Drive yedek modülü (opsiyonel_drive_yedek.gs) bu projeye eklenmemiş.",
+      CONFIG.MENU_NAME,
+      6
+    );
+  }
+}
+
+/* ============================================================
+   2. GELİŞMİŞ LOG SİSTEMİ
+   ============================================================ */
+var LOG = {
+  debug: function(msg) { if (CONFIG.LOG_LEVEL >= 4) Logger.log("[DEBUG] " + msg); },
+  info:  function(msg) { if (CONFIG.LOG_LEVEL >= 3) Logger.log("[INFO] " + msg); },
+  warn:  function(msg) { if (CONFIG.LOG_LEVEL >= 2) Logger.log("[WARN] " + msg); },
+  error: function(msg) { if (CONFIG.LOG_LEVEL >= 1) Logger.log("[ERROR] " + msg); }
+};
+
+/* ============================================================
+   3. YARDIMCI FONKSİYONLAR
+   ============================================================ */
+function md5Hex(metin) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, metin)
+    .map(function(c) { return (c < 0 ? c + 256 : c).toString(16).padStart(2, "0"); })
+    .join("");
+}
+
+/**
+ * Türkçe ("1.234,56") ve uluslararası ("1,234.56" / "0.150563") sayı metinlerini güvenle ayrıştırır.
+ */
+function safeParseFloat(v) {
+  if (v === null || v === undefined || v === "") return 0;
+  if (typeof v === "number") return isNaN(v) ? 0 : v;
+
+  var s = String(v).replace(/[^0-9,.-]/g, "").trim();
+  if (!s || s === "-" || s === "." || s === ",") return 0;
+
+  var lastComma = s.lastIndexOf(",");
+  var lastDot = s.lastIndexOf(".");
+
+  if (lastComma !== -1 && lastDot !== -1) {
+    if (lastComma > lastDot) {
+      s = s.replace(/\./g, "").replace(",", ".");
+    } else {
+      s = s.replace(/,/g, "");
+    }
+  } else if (lastComma !== -1) {
+    var commaCount = (s.match(/,/g) || []).length;
+    s = commaCount > 1 ? s.replace(/,/g, "") : s.replace(",", ".");
+  } else if (lastDot !== -1) {
+    var dotCount = (s.match(/\./g) || []).length;
+    if (dotCount > 1) s = s.replace(/\./g, "");
+  }
+
+  var n = parseFloat(s);
+  return isNaN(n) ? 0 : n;
+}
 
 /**
  * Türkçe karakter duyarlı işlem türü normalleştirici.
@@ -55,7 +155,6 @@ function normalizeIslemTuru(rawTip) {
   var s = String(rawTip || "").trim();
   if (!s) return "BOS";
 
-  // Türkçe büyük harfe çevirip aksanları sadeleştir
   var upper = s.toLocaleUpperCase("tr-TR")
     .replace(/Ç/g, "C")
     .replace(/Ğ/g, "G")
@@ -76,51 +175,19 @@ function normalizeIslemTuru(rawTip) {
   return "BILINMEYEN";
 }
 
-/**
- * Türkçe ("1.234,56") ve uluslararası ("1,234.56" / "0.150563") sayı metinlerini güvenle ayrıştırır.
- */
-function safeParseFloat(v) {
-  if (v === null || v === undefined || v === "") return 0;
-  if (typeof v === "number") return isNaN(v) ? 0 : v;
-
-  var s = String(v).replace(/[^0-9,.-]/g, "").trim();
-  if (!s || s === "-" || s === "." || s === ",") return 0;
-
-  var lastComma = s.lastIndexOf(",");
-  var lastDot = s.lastIndexOf(".");
-
-  if (lastComma !== -1 && lastDot !== -1) {
-    if (lastComma > lastDot) {
-      // Türkçe biçim: 1.234,56 -> 1234.56
-      s = s.replace(/\./g, "").replace(",", ".");
-    } else {
-      // İngilizce biçim: 1,234.56 -> 1234.56
-      s = s.replace(/,/g, "");
-    }
-  } else if (lastComma !== -1) {
-    var commaCount = (s.match(/,/g) || []).length;
-    s = commaCount > 1 ? s.replace(/,/g, "") : s.replace(",", ".");
-  } else if (lastDot !== -1) {
-    var dotCount = (s.match(/\./g) || []).length;
-    if (dotCount > 1) s = s.replace(/\./g, "");
-  }
-
-  var num = parseFloat(s);
-  return isNaN(num) ? 0 : num;
-}
-
-function safeToast_(ss, msg, title, sec) {
-  try {
-    if (ss) ss.toast(msg, title || "Portföy Yöneticisi", sec || 5);
-  } catch (e) {
-    Logger.log("[TOAST] " + msg);
-  }
+function parseDateFlexible(d) {
+  if (!d) return new Date(0);
+  if (d instanceof Date && !isNaN(d.getTime())) return d;
+  var s = String(d).trim();
+  var m = s.match(/^(\d{1,2})[\.\/](\d{1,2})[\.\/](\d{2,4})$/);
+  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  var parsed = new Date(s);
+  return !isNaN(parsed.getTime()) ? parsed : new Date(0);
 }
 
 function formatEpochTr_(epochMs) {
   if (!epochMs || isNaN(epochMs)) return "";
-  var tz = Session.getScriptTimeZone() || "Europe/Istanbul";
-  return Utilities.formatDate(new Date(Number(epochMs)), tz, "dd.MM.yyyy HH:mm");
+  return Utilities.formatDate(new Date(Number(epochMs)), "GMT+3", "dd.MM.yyyy HH:mm");
 }
 
 function formatAgeTr_(diffMs) {
@@ -133,354 +200,378 @@ function formatAgeTr_(diffMs) {
   return mins > 0 ? (hours + " sa " + mins + " dk önce") : (hours + " sa önce");
 }
 
+/* ============================================================
+   4. BULK API + 20 SN BÜTÇE + FON BAZLI KALKAN CACHE + 2B ARALIK
+   ============================================================ */
 /**
- * E-Tablo açıldığında üst menüyü oluşturur.
+ * TEFAS verilerini toplu çeker; dikey, yatay veya 2B aralık düzenini korur ve
+ * her fon kodunu bağımsız yedek önbellekte saklar.
+ * @param {Range} fonKodlariAraligi Fon kodlarının bulunduğu hücre aralığı (Örn: B1:E1 veya A2:A10)
+ * @param {string} tip "fiyat" veya "degisim"
+ * @param {any} refresh Yenileme tetikleyici hücre referansı (Örn: $Y$1)
+ * @customfunction
  */
-function onOpen() {
-  var ui = SpreadsheetApp.getUi();
-  ui.createMenu("📊 Portföy Yöneticisi")
-    .addItem("🔄 Fiyatları Yenile (Canlı)", "manuelCanliYenile")
-    .addItem("⚡ Sunucuyu Uyandır", "apiUyandirManuel")
-    .addSeparator()
-    .addItem("🧹 Bitenleri Arşivle", "bitenleriArsivle")
-    .addItem("📈 Günlük Kayıt Al", "gunlukKayit")
-    .addItem("📆 Aylık Performans Mühürle", "aylikPerformansKaydet")
-    .addSeparator()
-    .addItem("💾 Drive Yedeği Al (Opsiyonel Modül)", "driveYedekTetikle")
-    .addToUi();
+function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
+  if (fonKodlariAraligi === null || fonKodlariAraligi === undefined || fonKodlariAraligi === "") {
+    return "";
+  }
+
+  var baslangicMs = Date.now();
+  var is2D = Array.isArray(fonKodlariAraligi);
+  var grid = is2D
+    ? fonKodlariAraligi.map(function(row) {
+        var r = Array.isArray(row) ? row : [row];
+        return r.map(function(cell) {
+          return cell !== null && cell !== undefined ? String(cell).trim().toUpperCase() : "";
+        });
+      })
+    : [[String(fonKodlariAraligi).trim().toUpperCase()]];
+
+  var benzersizKodlar = [];
+  var gorulen = {};
+  for (var r = 0; r < grid.length; r++) {
+    for (var c = 0; c < grid[r].length; c++) {
+      var k = grid[r][c];
+      if (k !== "" && !gorulen[k]) {
+        gorulen[k] = true;
+        benzersizKodlar.push(k);
+      }
+    }
+  }
+
+  function mapGrid(dataObj) {
+    var sonuc = grid.map(function(row) {
+      return row.map(function(kod) {
+        if (kod === "") return "";
+        var val = dataObj[kod];
+        if (val === undefined || val === null) return "KOD YOK";
+        if (typeof val === "string") return val;
+        return Number(val);
+      });
+    });
+    return is2D ? sonuc : sonuc[0][0];
+  }
+
+  if (benzersizKodlar.length === 0) {
+    return mapGrid({});
+  }
+
+  var endpoint = tip === "fiyat" ? "toplu_fiyat" : "toplu_degisim";
+  var kodlarString = benzersizKodlar.join(",");
+  var baseUrl = CONFIG.API_URL.replace(/\/+$/, "") + "/";
+
+  var refreshTag = (refresh !== undefined && refresh !== null && String(refresh).trim() !== "")
+    ? String(refresh).trim()
+    : "0";
+  var isForceRefresh = refreshTag.indexOf("FORCE_") === 0;
+  var url = baseUrl + endpoint + "?kodlar=" + encodeURIComponent(kodlarString) + (isForceRefresh ? "&force=1" : "");
+
+  var rawFreshKey = "FRESH_" + endpoint + "_" + refreshTag + "_" + kodlarString;
+  var cacheKey = rawFreshKey.length > 200 ? "FRESH_" + md5Hex(rawFreshKey) : rawFreshKey;
+
+  var cache = CacheService.getScriptCache();
+  if (!isForceRefresh) {
+    var cachedData = cache.get(cacheKey);
+    if (cachedData) {
+      LOG.debug("Taze veriler Cache'ten çekildi: " + endpoint);
+      return mapGrid(JSON.parse(cachedData));
+    }
+  }
+
+  var beklemeSuresi = CONFIG.BASE_RETRY_DELAY;
+  var yetkisiz = false;
+
+  for (var i = 0; i < CONFIG.MAX_RETRIES; i++) {
+    var gecenMs = Date.now() - baslangicMs;
+    var kalanButceMs = CONFIG.MAX_TOTAL_BUDGET_MS - gecenMs;
+
+    if (kalanButceMs < 2500) {
+      LOG.warn("20 sn yürütme bütçesi sınırına yaklaşıldı, yedek önbelleğe geçiliyor.");
+      break;
+    }
+
+    var hedefTimeout = (i === 0) ? CONFIG.FIRST_TRY_TIMEOUT_MS : CONFIG.RETRY_TIMEOUT_MS;
+    var istekTimeoutMs = Math.min(hedefTimeout, Math.max(2000, kalanButceMs - 1000));
+
+    try {
+      LOG.info("API çağrısı yapılıyor. Deneme: " + (i + 1));
+
+      var res = UrlFetchApp.fetch(url, {
+        muteHttpExceptions: true,
+        timeoutInMillis: istekTimeoutMs,
+        headers: getAuthHeaders()
+      });
+
+      var responseCode = res.getResponseCode();
+
+      if (responseCode === 200) {
+        var responseText = res.getContentText();
+        var parsed = JSON.parse(responseText);
+        var cekimEpoch = String(Date.now());
+
+        var yedekHaritasi = {};
+        var birlesikSonuc = {};
+        var eksikYedekAnahtarlari = [];
+        var yedekKullanildiMi = false;
+
+        for (var j = 0; j < benzersizKodlar.length; j++) {
+          var fk = benzersizKodlar[j];
+          var deger = parsed[fk];
+          var bKey = "BACKUP_" + endpoint + "_" + fk;
+          var tsKey = "BACKUP_TS_" + fk;
+
+          if (typeof deger === "number" && !isNaN(deger)) {
+            birlesikSonuc[fk] = deger;
+            yedekHaritasi[bKey] = String(deger);
+            yedekHaritasi[tsKey] = cekimEpoch;
+          } else if (deger === "HATA") {
+            yedekKullanildiMi = true;
+            eksikYedekAnahtarlari.push(bKey);
+            birlesikSonuc[fk] = "HATA";
+          } else {
+            birlesikSonuc[fk] = deger !== undefined ? deger : "KOD YOK";
+          }
+        }
+
+        if (eksikYedekAnahtarlari.length > 0) {
+          var kurtarilanlar = cache.getAll(eksikYedekAnahtarlari);
+          for (var m = 0; m < benzersizKodlar.length; m++) {
+            var kodAdi = benzersizKodlar[m];
+            var kurtarmaKey = "BACKUP_" + endpoint + "_" + kodAdi;
+            if (birlesikSonuc[kodAdi] === "HATA" && kurtarilanlar[kurtarmaKey] !== undefined) {
+              birlesikSonuc[kodAdi] = Number(kurtarilanlar[kurtarmaKey]);
+            }
+          }
+        }
+
+        if (Object.keys(yedekHaritasi).length > 0) {
+          cache.putAll(yedekHaritasi, CONFIG.BACKUP_CACHE_SEC);
+        }
+
+        // Yedekten kurtarılan eski veriyi ASLA taze önbelleğe yazma
+        if (!yedekKullanildiMi) {
+          cache.put(cacheKey, JSON.stringify(birlesikSonuc), CONFIG.FRESH_CACHE_SEC);
+        }
+
+        LOG.info("API verisi alındı" + (yedekKullanildiMi ? " (kısmi yedek devrede)." : " ve taze önbelleğe yazıldı."));
+        return mapGrid(birlesikSonuc);
+      } else if (responseCode === 403) {
+        LOG.error("API Yetkilendirme Hatası (403). CONFIG.API_KEY değerini kontrol edin.");
+        yetkisiz = true;
+        break;
+      } else if (responseCode === 429) {
+        LOG.warn("API limitine takıldı (429). Ekstra bekleniyor...");
+        beklemeSuresi *= 2.5;
+        throw new Error("429 Rate Limit");
+      } else if (responseCode >= 400 && responseCode < 500 && responseCode !== 429) {
+        LOG.error("Kritik API Hatası (" + responseCode + "). İstek iptal edildi.");
+        break;
+      } else {
+        throw new Error("HTTP " + responseCode);
+      }
+    } catch (e) {
+      LOG.warn("Hata alındı: " + e.message);
+      if (i < CONFIG.MAX_RETRIES - 1) {
+        var uykuMs = Math.min(beklemeSuresi, Math.max(0, CONFIG.MAX_TOTAL_BUDGET_MS - (Date.now() - baslangicMs) - 2500));
+        if (uykuMs > 0) {
+          Utilities.sleep(uykuMs);
+        }
+        beklemeSuresi *= 2;
+      }
+    }
+  }
+
+  if (yetkisiz) {
+    var authHata = {};
+    for (var u = 0; u < benzersizKodlar.length; u++) {
+      authHata[benzersizKodlar[u]] = "YETKİSİZ (403)";
+    }
+    return mapGrid(authHata);
+  }
+
+  LOG.error("API yanıt vermedi. Fon bazlı Yedek Cache (Kalkan) devrede.");
+  var backupKeys = benzersizKodlar.map(function(fk) { return "BACKUP_" + endpoint + "_" + fk; });
+  var backupMap = cache.getAll(backupKeys);
+  var fallbackSonuc = {};
+
+  for (var n = 0; n < benzersizKodlar.length; n++) {
+    var fKod = benzersizKodlar[n];
+    var key = "BACKUP_" + endpoint + "_" + fKod;
+    if (backupMap[key] !== undefined && backupMap[key] !== null) {
+      fallbackSonuc[fKod] = Number(backupMap[key]);
+    } else {
+      fallbackSonuc[fKod] = "Hata!";
+    }
+  }
+
+  return mapGrid(fallbackSonuc);
 }
 
 /**
- * DATA sayfasında fon kodu seçildiğinde kategori sütununu otomatik doldurur.
+ * Aralıktaki en eski fon verisinin ne zaman canlı çekildiğini döndürür.
+ * @param {Range} fonKodlariAraligi Fon kodları aralığı (Örn: B1:E1)
+ * @param {any} refresh Yenileme tetikleyici hücre referansı (Örn: $Y$1)
+ * @customfunction
  */
+function VERI_ZAMANI(fonKodlariAraligi, refresh) {
+  if (!fonKodlariAraligi) return "-";
+  var liste = Array.isArray(fonKodlariAraligi) ? fonKodlariAraligi.flat() : [fonKodlariAraligi];
+  var tsKeys = [];
+  var gorulen = {};
+
+  for (var i = 0; i < liste.length; i++) {
+    var k = liste[i] !== null && liste[i] !== undefined ? String(liste[i]).trim().toUpperCase() : "";
+    if (k !== "" && !gorulen[k]) {
+      gorulen[k] = true;
+      tsKeys.push("BACKUP_TS_" + k);
+    }
+  }
+
+  if (tsKeys.length === 0) return "-";
+  var cache = CacheService.getScriptCache();
+  var kayitlar = cache.getAll(tsKeys);
+  var zamanlarMs = [];
+
+  for (var j = 0; j < tsKeys.length; j++) {
+    var num = Number(kayitlar[tsKeys[j]]);
+    if (num && !isNaN(num)) {
+      zamanlarMs.push(num);
+    }
+  }
+
+  if (zamanlarMs.length === 0) return "Canlı veri bekleniyor";
+
+  var enEskiMs = Math.min.apply(null, zamanlarMs);
+  var bicimli = formatEpochTr_(enEskiMs);
+  var eskiMi = (Date.now() - enEskiMs) > (CONFIG.FRESH_CACHE_SEC * 1000);
+
+  return eskiMi ? (bicimli + " (Yedek)") : bicimli;
+}
+
+/**
+ * Aralıktaki en eski fon verisinin yaşını insan okunur biçimde döndürür ("12 dk önce" gibi).
+ * @param {Range} fonKodlariAraligi Fon kodları aralığı (Örn: B1:E1)
+ * @param {any} refresh Yenileme tetikleyici hücre referansı (Örn: $Y$1)
+ * @customfunction
+ */
+function VERI_YASI(fonKodlariAraligi, refresh) {
+  if (!fonKodlariAraligi) return "-";
+  var liste = Array.isArray(fonKodlariAraligi) ? fonKodlariAraligi.flat() : [fonKodlariAraligi];
+  var tsKeys = [];
+  var gorulen = {};
+
+  for (var i = 0; i < liste.length; i++) {
+    var k = liste[i] !== null && liste[i] !== undefined ? String(liste[i]).trim().toUpperCase() : "";
+    if (k !== "" && !gorulen[k]) {
+      gorulen[k] = true;
+      tsKeys.push("BACKUP_TS_" + k);
+    }
+  }
+
+  if (tsKeys.length === 0) return "-";
+  var cache = CacheService.getScriptCache();
+  var kayitlar = cache.getAll(tsKeys);
+  var zamanlarMs = [];
+
+  for (var j = 0; j < tsKeys.length; j++) {
+    var num = Number(kayitlar[tsKeys[j]]);
+    if (num && !isNaN(num)) {
+      zamanlarMs.push(num);
+    }
+  }
+
+  if (zamanlarMs.length === 0) return "Veri yok";
+
+  var enEskiMs = Math.min.apply(null, zamanlarMs);
+  var yasMs = Date.now() - enEskiMs;
+  var etiket = formatAgeTr_(yasMs);
+
+  return yasMs > (CONFIG.FRESH_CACHE_SEC * 1000) ? (etiket + " (Yedek)") : etiket;
+}
+
+/* ============================================================
+   5. ONEDIT (YÜKSEK HIZLI KATEGORİ & TARİH OTOMASYONU)
+   ============================================================ */
 function onEdit(e) {
   try {
     if (!e || !e.range) return;
-    var sheet = e.range.getSheet();
-    if (sheet.getName() !== CONFIG.SHEETS.DATA) return;
 
-    var row = e.range.getRow();
-    var col = e.range.getColumn();
-    // B sütunu (2): Fon Kodu, G sütunu (7): Kategori
-    if (row < 2 || col !== 2) return;
+    var sheet = e.source.getActiveSheet();
+    var range = e.range;
 
-    var fonKodu = String(e.value || "").trim().toUpperCase();
-    if (!fonKodu) return;
+    if (sheet.getName() !== CONFIG.SHEETS.DATA || range.getColumn() !== 2 || range.getRow() < 2) return;
 
-    var ss = e.source;
-    var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-    if (!ana) return;
+    var row = range.getRow();
+    var fonKodu = String(range.getValue() || "").toUpperCase().trim();
+    var tarihCell = sheet.getRange(row, 1);
+    var kategoriCell = sheet.getRange(row, 7);
 
-    // ANA_SAYFA W2:X30 eşleştirme tablosundan kategori bul
-    var mapData = ana.getRange("W2:X40").getValues();
-    for (var i = 0; i < mapData.length; i++) {
-      if (String(mapData[i][0] || "").trim().toUpperCase() === fonKodu) {
-        var kategori = String(mapData[i][1] || "").trim();
-        if (kategori) {
-          sheet.getRange(row, 7).setValue(kategori);
+    if (fonKodu === "") {
+      tarihCell.clearContent();
+      kategoriCell.clearContent();
+      return;
+    }
+
+    if (!tarihCell.getValue()) {
+      var bugun = new Date();
+      bugun.setHours(0, 0, 0, 0);
+      tarihCell.setValue(bugun);
+    }
+
+    var ana = e.source.getSheetByName(CONFIG.SHEETS.MAIN) || e.source.getSheets()[0];
+    if (ana) {
+      var lastRow = ana.getLastRow();
+      if (lastRow < 2) return;
+
+      var kodlar = ana.getRange("A2:A" + lastRow).getValues();
+      var kategoriler = ana.getRange("W2:W" + lastRow).getValues();
+      var fonMap = {};
+
+      for (var i = 0; i < kodlar.length; i++) {
+        var kod = String(kodlar[i][0] || "").toUpperCase().trim();
+        if (kod) {
+          fonMap[kod] = kategoriler[i][0] || "Bilinmiyor";
         }
-        break;
       }
+
+      kategoriCell.setValue(fonMap[fonKodu] || "Bilinmiyor");
     }
   } catch (err) {
-    Logger.log("onEdit hata: " + err);
+    LOG.error("onEdit hatası: " + err.message);
   }
 }
 
+/* ============================================================
+   6. FIFO MALİYET MOTORU (TEMETTÜ, KUPON, BEDELSİZ & TASFİYE DESTEKLİ)
+   ============================================================ */
 /**
- * Toplu fon fiyatı veya günlük değişim oranı çeker.
- * @param {Range} fonKodlariAraligi Fon kodları aralığı (yatay, dikey veya 2B)
- * @param {string} tip "fiyat" veya "degisim"
- * @param {any} yenileTetikleyici Önbellek kırıcı hücre ($Y$1)
+ * FIFO yöntemiyle elde kalan lotların ağırlıklı ortalama maliyetini hesaplar.
+ * @param {string} fonKodu Hesaplanacak fon kodu
+ * @param {Range} dataVerisi Aktif işlemler aralığı (DATA!A2:G)
+ * @param {Range} bitenVerisi İsteğe bağlı kapanan işlemler aralığı (BITEN_ISLEMLER!A2:G)
  * @customfunction
  */
-function FON_TOPLU_CEK(fonKodlariAraligi, tip, yenileTetikleyici) {
-  var isMatrix = Array.isArray(fonKodlariAraligi);
-  var grid = isMatrix ? fonKodlariAraligi : [[fonKodlariAraligi]];
-  var rows = grid.length;
-  var cols = grid[0].length;
+function FIFO_MALIYET(fonKodu, dataVerisi, bitenVerisi) {
+  if (!fonKodu || !dataVerisi) return 0;
 
-  var endpoint = (String(tip || "fiyat").trim().toLowerCase() === "degisim")
-    ? "toplu_degisim"
-    : "toplu_fiyat";
+  var rows = [];
+  if (Array.isArray(bitenVerisi)) rows = rows.concat(bitenVerisi);
+  if (Array.isArray(dataVerisi)) rows = rows.concat(dataVerisi);
 
-  var force = String(yenileTetikleyici || "").indexOf("FORCE_") === 0;
-  var uniqueFunds = [];
-  var seen = {};
+  var kod = String(fonKodu).toUpperCase().trim();
 
-  for (var r = 0; r < rows; r++) {
-    for (var c = 0; c < cols; c++) {
-      var fk = String(grid[r][c] || "").trim().toUpperCase();
-      if (fk && !seen[fk]) {
-        seen[fk] = true;
-        uniqueFunds.push(fk);
-      }
-    }
-  }
-
-  if (uniqueFunds.length === 0) {
-    return isMatrix ? grid.map(function(row) { return row.map(function() { return ""; }); }) : "";
-  }
-
-  var cache = CacheService.getScriptCache();
-  var sortedKey = uniqueFunds.slice().sort().join(",");
-  var freshCacheKey = "FRESH_" + endpoint + "_" + sortedKey;
-
-  // 1. Taze önbellek kontrolü (force aktif değilse)
-  if (!force) {
-    var cachedRaw = cache.get(freshCacheKey);
-    if (cachedRaw) {
-      try {
-        var cachedMap = JSON.parse(cachedRaw);
-        return buildOutputGrid_(grid, cachedMap, isMatrix);
-      } catch (e) {}
-    }
-  }
-
-  // 2. API isteği (20 sn toplam bütçe + soğuk başlangıç uyumlu ilk deneme)
-  var baseUrl = String(CONFIG.API_URL || "").replace(/\/+$/, "");
-  if (!baseUrl || baseUrl.indexOf("SIZIN-SERVIS-ADINIZ") !== -1) {
-    return buildErrorGrid_(grid, "API_URL Ayarlanmadı", isMatrix);
-  }
-
-  var queryUrl = baseUrl + "/" + endpoint + "?kodlar=" + encodeURIComponent(uniqueFunds.join(",")) + (force ? "&force=1" : "");
-  var headers = {};
-  if (CONFIG.API_KEY) {
-    headers["X-Api-Key"] = String(CONFIG.API_KEY).trim();
-  }
-
-  var startTime = Date.now();
-  var apiData = null;
-  var authError = false;
-
-  for (var attempt = 0; attempt <= CONFIG.MAX_RETRIES; attempt++) {
-    var elapsed = Date.now() - startTime;
-    var remaining = CONFIG.MAX_TOTAL_BUDGET_MS - elapsed;
-    if (remaining <= 1000) break;
-
-    var reqTimeout = (attempt === 0)
-      ? Math.min(CONFIG.FIRST_TRY_TIMEOUT_MS, remaining)
-      : Math.min(CONFIG.RETRY_TIMEOUT_MS, remaining);
-
-    try {
-      var res = UrlFetchApp.fetch(queryUrl, {
-        method: "get",
-        headers: headers,
-        muteHttpExceptions: true,
-        timeout: reqTimeout
-      });
-      var code = res.getResponseCode();
-      if (code === 401 || code === 403) {
-        authError = true;
-        break;
-      }
-      if (code === 200) {
-        apiData = JSON.parse(res.getContentText());
-        break;
-      }
-    } catch (e) {
-      // Zaman aşımı veya geçici ağ hatası: bütçe elveriyorsa tekrar dene
-    }
-
-    if (attempt < CONFIG.MAX_RETRIES && (Date.now() - startTime) < CONFIG.MAX_TOTAL_BUDGET_MS - 1500) {
-      Utilities.sleep(400);
-    }
-  }
-
-  if (authError) {
-    return buildErrorGrid_(grid, "YETKİSİZ (403)", isMatrix);
-  }
-
-  // 3. Yanıtı işle ve fon bazlı kalkan önbellek ile birleştir
-  var finalMap = {};
-  var nowEpoch = String(Date.now());
-  var backupPutBatch = {};
-  var hasBackupOrError = false;
-
-  for (var i = 0; i < uniqueFunds.length; i++) {
-    var fund = uniqueFunds[i];
-    var backupValKey = "BACKUP_" + endpoint + "_" + fund;
-    var backupTsKey = "BACKUP_TS_" + fund;
-    var rawVal = apiData ? apiData[fund] : undefined;
-
-    if (rawVal !== undefined && rawVal !== null && rawVal !== "HATA" && !isNaN(Number(rawVal))) {
-      var numVal = Number(rawVal);
-      finalMap[fund] = numVal;
-      backupPutBatch[backupValKey] = String(numVal);
-      backupPutBatch[backupTsKey] = nowEpoch;
-    } else {
-      // Kısmi veya tam kesinti: 6 saatlik fon bazlı yedek önbelleğe başvur
-      hasBackupOrError = true;
-      var savedBackup = cache.get(backupValKey);
-      if (savedBackup !== null && savedBackup !== undefined && !isNaN(Number(savedBackup))) {
-        finalMap[fund] = Number(savedBackup);
-      } else {
-        finalMap[fund] = "Hata!";
-      }
-    }
-  }
-
-  if (Object.keys(backupPutBatch).length > 0) {
-    try {
-      cache.putAll(backupPutBatch, CONFIG.BACKUP_CACHE_SEC);
-    } catch (e) {}
-  }
-
-  // Kritik kural (#2): Yedekten kurtarılan eski veriyi ASLA 15 dakikalık taze önbelleğe yazma
-  if (!hasBackupOrError) {
-    try {
-      cache.put(freshCacheKey, JSON.stringify(finalMap), CONFIG.FRESH_CACHE_SEC);
-    } catch (e) {}
-  }
-
-  return buildOutputGrid_(grid, finalMap, isMatrix);
-}
-
-function buildOutputGrid_(grid, valueMap, isMatrix) {
-  var out = grid.map(function(row) {
-    return row.map(function(cell) {
-      var fk = String(cell || "").trim().toUpperCase();
-      if (!fk) return "";
-      return (fk in valueMap) ? valueMap[fk] : "Hata!";
+  var islemler = rows
+    .filter(function(r) { return r[1] && String(r[1]).toUpperCase().trim() === kod; })
+    .map(function(r, idx) { return { row: r, idx: idx }; })
+    .sort(function(a, b) {
+      var diff = parseDateFlexible(a.row[0]) - parseDateFlexible(b.row[0]);
+      return diff !== 0 ? diff : (a.idx - b.idx);
     });
-  });
-  return isMatrix ? out : out[0][0];
-}
 
-function buildErrorGrid_(grid, msg, isMatrix) {
-  var out = grid.map(function(row) {
-    return row.map(function(cell) {
-      return String(cell || "").trim() ? msg : "";
-    });
-  });
-  return isMatrix ? out : out[0][0];
-}
+  var stok = [];
 
-/**
- * Gösterilen fiyatların en son ne zaman canlı çekildiğini döndürür.
- * Portföydeki en eski fon verisini baz alır ve yedek veri kullanılıyorsa belirtir.
- * @param {Range} fonKodlariAraligi Fon kodları aralığı
- * @param {any} yenileTetikleyici Tetikleyici hücre ($Y$1)
- * @customfunction
- */
-function VERI_ZAMANI(fonKodlariAraligi, yenileTetikleyici) {
-  var grid = Array.isArray(fonKodlariAraligi) ? fonKodlariAraligi : [[fonKodlariAraligi]];
-  var cache = CacheService.getScriptCache();
-  var keys = [];
-  var seen = {};
-
-  for (var r = 0; r < grid.length; r++) {
-    for (var c = 0; c < grid[0].length; c++) {
-      var fk = String(grid[r][c] || "").trim().toUpperCase();
-      if (fk && !seen[fk]) {
-        seen[fk] = true;
-        keys.push("BACKUP_TS_" + fk);
-      }
-    }
-  }
-
-  if (keys.length === 0) return "";
-  var found = cache.getAll(keys);
-  var timestamps = [];
-
-  for (var i = 0; i < keys.length; i++) {
-    var ts = Number(found[keys[i]]);
-    if (ts && !isNaN(ts)) {
-      timestamps.push(ts);
-    }
-  }
-
-  if (timestamps.length === 0) return "Bekleniyor...";
-
-  // Sayısal karşılaştırma ile aralıktaki EN ESKİ damgayı seç
-  var oldestMs = Math.min.apply(null, timestamps);
-  var formatted = formatEpochTr_(oldestMs);
-  var isStale = (Date.now() - oldestMs) > (CONFIG.FRESH_CACHE_SEC * 1000);
-
-  return isStale ? (formatted + " (Yedek)") : formatted;
-}
-
-/**
- * Gösterilen fiyatların ne kadar süre önce güncellendiğini insan okunur biçimde gösterir.
- * @param {Range} fonKodlariAraligi Fon kodları aralığı
- * @param {any} yenileTetikleyici Tetikleyici hücre ($Y$1)
- * @customfunction
- */
-function VERI_YASI(fonKodlariAraligi, yenileTetikleyici) {
-  var grid = Array.isArray(fonKodlariAraligi) ? fonKodlariAraligi : [[fonKodlariAraligi]];
-  var cache = CacheService.getScriptCache();
-  var keys = [];
-  var seen = {};
-
-  for (var r = 0; r < grid.length; r++) {
-    for (var c = 0; c < grid[0].length; c++) {
-      var fk = String(grid[r][c] || "").trim().toUpperCase();
-      if (fk && !seen[fk]) {
-        seen[fk] = true;
-        keys.push("BACKUP_TS_" + fk);
-      }
-    }
-  }
-
-  if (keys.length === 0) return "";
-  var found = cache.getAll(keys);
-  var timestamps = [];
-
-  for (var i = 0; i < keys.length; i++) {
-    var ts = Number(found[keys[i]]);
-    if (ts && !isNaN(ts)) timestamps.push(ts);
-  }
-
-  if (timestamps.length === 0) return "Veri yok";
-
-  var oldestMs = Math.min.apply(null, timestamps);
-  var ageMs = Date.now() - oldestMs;
-  var label = formatAgeTr_(ageMs);
-  return ageMs > (CONFIG.FRESH_CACHE_SEC * 1000) ? (label + " (Yedek)") : label;
-}
-
-/**
- * İlk Giren İlk Çıkar (FIFO) yöntemine göre elde kalan lotların ağırlıklı ortalama birim maliyetini hesaplar.
- * @param {string} fonKodu Hedef fon kodu
- * @param {Range} dataAraligi DATA!$A$2:$G aralığı
- * @param {Range} bitenAraligi BITEN_ISLEMLER!$A$2:$G aralığı
- * @customfunction
- */
-function FIFO_MALIYET(fonKodu, dataAraligi, bitenAraligi) {
-  var hedef = String(fonKodu || "").trim().toUpperCase();
-  if (!hedef) return 0;
-
-  var tumSatirlar = [];
-  function ekle(aralik) {
-    if (!Array.isArray(aralik)) return;
-    for (var i = 0; i < aralik.length; i++) {
-      var r = aralik[i];
-      if (!r || r.length < 4) continue;
-      var fk = String(r[1] || "").trim().toUpperCase();
-      if (fk === hedef) {
-        tumSatirlar.push({ row: r, idx: tumSatirlar.length });
-      }
-    }
-  }
-
-  ekle(bitenAraligi);
-  ekle(dataAraligi);
-
-  if (tumSatirlar.length === 0) return 0;
-
-  // Tarihe göre kronolojik sırala (aynı günde giriş sırasını koru)
-  tumSatirlar.sort(function(a, b) {
-    var tA = a.row[0] instanceof Date ? a.row[0].getTime() : new Date(a.row[0]).getTime();
-    var tB = b.row[0] instanceof Date ? b.row[0].getTime() : new Date(b.row[0]).getTime();
-    if (isNaN(tA)) tA = 0;
-    if (isNaN(tB)) tB = 0;
-    return tA !== tB ? (tA - tB) : (a.idx - b.idx);
-  });
-
-  var stok = []; // { a: adet, f: birimMaliyet }
-
-  for (var i = 0; i < tumSatirlar.length; i++) {
-    var r = tumSatirlar[i].row;
+  for (var i = 0; i < islemler.length; i++) {
+    var r = islemler[i].row;
     var tur = normalizeIslemTuru(r[2]);
     var adet = safeParseFloat(r[3]);
     var fiyat = safeParseFloat(r[4]);
@@ -489,7 +580,7 @@ function FIFO_MALIYET(fonKodu, dataAraligi, bitenAraligi) {
     if (tur === "BOS") continue;
 
     if (tur === "BILINMEYEN") {
-      throw new Error("Geçersiz işlem türü ('" + r[2] + "'). İzin verilenler: Alış, Satış, Temettü, Kupon, Bedelsiz, Tasfiye.");
+      throw new Error("Geçersiz işlem türü ('" + r[2] + "'). İzin verilenler: Alış, Alım, Satış, Satım, Temettü, Kupon, Bedelsiz, Tasfiye.");
     }
 
     if (tur === "ALIS") {
@@ -502,328 +593,368 @@ function FIFO_MALIYET(fonKodu, dataAraligi, bitenAraligi) {
         stok.push({ a: adet, f: 0 });
       }
     } else if (tur === "TEMETTU") {
-      // Nakit temettü/kupon: isteğe bağlı olarak mevcut stok maliyetini düşürür
-      if (CONFIG.TEMETTU_MALIYET_DUSUR && tutar > 0 && stok.length > 0) {
-        var kalanTemettu = tutar;
-        for (var k = 0; k < stok.length && kalanTemettu > 0; k++) {
-          var lotDegeri = stok[k].a * stok[k].f;
-          if (lotDegeri <= kalanTemettu) {
-            kalanTemettu -= lotDegeri;
-            stok[k].f = 0;
-          } else {
-            stok[k].f = (lotDegeri - kalanTemettu) / stok[k].a;
-            kalanTemettu = 0;
+      if (adet > 0 && tutar === 0) {
+        stok.push({ a: adet, f: 0 });
+      } else if (CONFIG.TEMETTU_MALIYET_DUSUR && tutar > 0 && stok.length > 0) {
+        var kalanTutar = tutar;
+        for (var k = 0; k < stok.length && kalanTutar > 0; k++) {
+          var lotMaliyeti = stok[k].a * stok[k].f;
+          if (lotMaliyeti > 0) {
+            var dusulen = Math.min(lotMaliyeti, kalanTutar);
+            stok[k].f = (lotMaliyeti - dusulen) / stok[k].a;
+            kalanTutar -= dusulen;
           }
         }
       }
     } else if (tur === "SATIS" || tur === "TASFIYE") {
-      var dusulecek = adet;
-      if (tur === "TASFIYE" && dusulecek <= 0) {
-        // İstisnai tam tasfiyede kalan tüm lotları kapat
+      if (tur === "TASFIYE" && adet <= 0) {
         stok = [];
       } else {
-        while (dusulecek > 0.000001 && stok.length > 0) {
-          if (stok[0].a <= dusulecek + 0.000001) {
-            dusulecek -= stok[0].a;
+        while (adet > 0.000001 && stok.length > 0) {
+          if (stok[0].a <= adet + 0.000001) {
+            adet -= stok[0].a;
             stok.shift();
           } else {
-            stok[0].a -= dusulecek;
-            dusulecek = 0;
+            stok[0].a -= adet;
+            adet = 0;
           }
         }
       }
     }
   }
 
-  var toplamAdet = 0;
-  var toplamMaliyet = 0;
+  var tM = 0, tA = 0;
   for (var j = 0; j < stok.length; j++) {
-    toplamAdet += stok[j].a;
-    toplamMaliyet += stok[j].a * stok[j].f;
+    tM += stok[j].a * stok[j].f;
+    tA += stok[j].a;
   }
 
-  return toplamAdet > 0.0001 ? (toplamMaliyet / toplamAdet) : 0;
+  return tA > 0.0001 ? tM / tA : 0;
 }
 
-/**
- * Bakiyesi sıfırlanan veya tasfiyesi tamamlanan fonları DATA sayfasından BITEN_ISLEMLER sayfasına taşır.
- * Formülleri ve aktif satır biçimlerini korur; önce hedef sayfaya yazar, doğruladıktan sonra alttan üste siler.
- */
-function bitenleriArsivle() {
+/* ============================================================
+   7. GÜNLÜK KAYIT (GÜVENLİ & TIMEZONE UYUMLU)
+   ============================================================ */
+function gunlukKayit() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var data = ss.getSheetByName(CONFIG.SHEETS.DATA);
-  var biten = ss.getSheetByName(CONFIG.SHEETS.BITEN);
-  var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-
-  if (!data || !biten) {
-    safeToast_(ss, "DATA veya BITEN_ISLEMLER sayfası bulunamadı!", "Hata", 6);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) {
+    LOG.warn("Sistem meşgul: Kilit alınamadı.");
+    ss.toast("Sistem şu an meşgul, birkaç saniye sonra tekrar deneyin.", CONFIG.MENU_NAME, 4);
     return;
   }
 
-  var lastRow = data.getLastRow();
-  if (lastRow < 2) {
-    safeToast_(ss, "DATA sayfasında arşivlenecek işlem bulunmuyor.", "Bilgi", 4);
-    return;
-  }
+  try {
+    var ana = ss.getSheetByName(CONFIG.SHEETS.MAIN) || ss.getSheets()[0];
+    var arsiv = ss.getSheetByName(CONFIG.SHEETS.ARCHIVE);
 
-  var numRows = lastRow - 1;
-  var numCols = Math.max(data.getLastColumn(), 9);
-  var values = data.getRange(2, 1, numRows, numCols).getValues();
-  var formulas = data.getRange(2, 1, numRows, numCols).getFormulas();
-
-  // ANA_SAYFA üst satırdaki aktif fonları oku
-  var aktifFonlar = {};
-  if (ana) {
-    var headerVals = ana.getRange("B1:Z1").getValues()[0];
-    for (var h = 0; h < headerVals.length; h++) {
-      var hf = String(headerVals[h] || "").trim().toUpperCase();
-      if (hf) aktifFonlar[hf] = true;
-    }
-  }
-
-  // 1. Geçiş: Tüm satırların işlem türlerini doğrula ve net lot bakiyelerini hesapla
-  var bakiye = {};
-  var tasfiyeVar = {};
-
-  for (var i = 0; i < values.length; i++) {
-    var r = values[i];
-    var fk = String(r[1] || "").trim().toUpperCase();
-    var tur = normalizeIslemTuru(r[2]);
-    if (!fk && tur === "BOS") continue;
-
-    if (tur === "BILINMEYEN") {
-      safeToast_(
-        ss,
-        "Satır " + (i + 2) + " içinde tanınmayan işlem türü ('" + r[2] + "') var. İşlem güvenlik amacıyla durduruldu.",
-        "Arşivleme Durduruldu",
-        8
-      );
+    if (!ana || !arsiv) {
+      ss.toast("ANA_SAYFA veya ARSIV sekmesi bulunamadı!", CONFIG.MENU_NAME, 5);
       return;
     }
 
-    if (!fk) continue;
-    if (!(fk in bakiye)) bakiye[fk] = 0;
+    var net = safeParseFloat(ana.getRange(CONFIG.CELLS.NET_WORTH).getValue());
+    var brut = safeParseFloat(ana.getRange(CONFIG.CELLS.GROSS_WORTH).getValue());
 
-    var adet = safeParseFloat(r[3]);
-    if (tur === "ALIS" || tur === "BEDELSIZ") {
-      bakiye[fk] += adet;
-    } else if (tur === "SATIS") {
-      bakiye[fk] -= adet;
-    } else if (tur === "TASFIYE") {
-      bakiye[fk] -= adet;
-      tasfiyeVar[fk] = true;
+    if (isNaN(net) || isNaN(brut) || net <= 100 || brut <= 100) {
+      LOG.error("Kayıt iptal: Veri hatalı veya henüz yüklenmedi.");
+      ss.toast("Portföy değerleri henüz yüklenmediği için kayıt iptal edildi.", CONFIG.MENU_NAME, 5);
+      return;
     }
-  }
 
-  // 2. Geçiş: Taşınacak satırları belirle (formülleri koruyarak)
-  var movePayload = [];
-  var rowsToDelete = []; // 1-tabanlı gerçek satır numaraları
+    var bugun = new Date();
+    var timeZone = ss.getSpreadsheetTimeZone();
+    var islemTarihiStr = Utilities.formatDate(bugun, timeZone, "yyyy-MM-dd");
+    var lastRow = arsiv.getLastRow();
 
-  for (var j = 0; j < values.length; j++) {
-    var rowVals = values[j];
-    var rowForms = formulas[j];
-    var fon = String(rowVals[1] || "").trim().toUpperCase();
-    if (!fon) continue;
-
-    var kapanmis = (bakiye[fon] <= 0.0001) || (tasfiyeVar[fon] && !aktifFonlar[fon]);
-    if (kapanmis) {
-      var preservedRow = [];
-      for (var c = 0; c < numCols; c++) {
-        preservedRow.push(rowForms[c] !== "" ? rowForms[c] : rowVals[c]);
+    if (lastRow > 1) {
+      var sonDeger = arsiv.getRange(lastRow, 1).getValue();
+      if (sonDeger instanceof Date) {
+        var sonTarihStr = Utilities.formatDate(sonDeger, timeZone, "yyyy-MM-dd");
+        if (sonTarihStr === islemTarihiStr) {
+          LOG.info("Bugün zaten kayıt var, işlem iptal.");
+          ss.toast("Bugünün günlük kaydı zaten mevcut.", CONFIG.MENU_NAME, 3);
+          return;
+        }
       }
-      movePayload.push(preservedRow);
-      rowsToDelete.push(j + 2);
     }
+
+    var borc = safeParseFloat(ana.getRange(CONFIG.CELLS.DEBT).getValue()) || 0;
+    var dolar = safeParseFloat(ana.getRange(CONFIG.CELLS.USD_RATE).getValue()) || 1;
+
+    var yeniSatir = lastRow + 1;
+    arsiv.getRange(yeniSatir, 1, 1, 6).setValues([[bugun, brut, borc, net, net / dolar, dolar]]);
+
+    arsiv.getRange(yeniSatir, 1).setNumberFormat("dd.mm.yyyy");
+    arsiv.getRange(yeniSatir, 2, 1, 3).setNumberFormat('#,##0.00" TRY"');
+    arsiv.getRange(yeniSatir, 5).setNumberFormat('$#,##0.00');
+    arsiv.getRange(yeniSatir, 6).setNumberFormat('#,##0.00" TRY"');
+
+    LOG.info("Günlük kayıt başarıyla eklendi.");
+    ss.toast("Günlük varlık kaydı arşive eklendi.", CONFIG.MENU_NAME, 3);
+  } catch (err) {
+    LOG.error("gunlukKayit hatası: " + err.message);
+    ss.toast("Günlük kayıt hatası: " + err.message, CONFIG.MENU_NAME, 5);
+  } finally {
+    lock.releaseLock();
   }
-
-  if (movePayload.length === 0) {
-    safeToast_(ss, "Arşivlenecek kapanmış fon işlemi bulunamadı.", "Bilgi", 4);
-    return;
-  }
-
-  // 3. Önce BITEN_ISLEMLER sayfasına yaz ve doğrula
-  var targetStartRow = biten.getLastRow() + 1;
-  biten.getRange(targetStartRow, 1, movePayload.length, numCols).setValues(movePayload);
-  SpreadsheetApp.flush();
-
-  if (biten.getLastRow() < targetStartRow + movePayload.length - 1) {
-    safeToast_(ss, "Hedef sayfaya yazma doğrulanamadı; DATA sayfasından hiçbir satır silinmedi.", "Güvenlik Uyarısı", 7);
-    return;
-  }
-
-  // 4. Yalnızca taşınan satırları alttan üste tek tek sil (aktif satırların formül ve biçimleri bozulmaz)
-  for (var d = rowsToDelete.length - 1; d >= 0; d--) {
-    data.deleteRow(rowsToDelete[d]);
-  }
-
-  safeToast_(ss, movePayload.length + " satır BITEN_ISLEMLER arşivine taşındı.", "Arşivleme Tamamlandı", 5);
 }
 
-/**
- * Gün sonu brüt/net varlık ve USD değerini ARSIV sekmesine kaydeder (aynı gün üzerine yazar).
- */
-function gunlukKayit() {
+/* ============================================================
+   8. ARŞİVLEME (FORMÜL KORUMALI & GÜVENLİ), PERFORMANS MÜHÜRÜ & ZAMANLAYICILAR
+   ============================================================ */
+function bitenleriArsivle() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-  var arsiv = ss.getSheetByName(CONFIG.SHEETS.ARSIV);
-
-  if (!ana || !arsiv) {
-    safeToast_(ss, "ANA_SAYFA veya ARSIV sekmesi bulunamadı!", "Hata", 6);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    ss.toast("Sistem şu an meşgul, lütfen tekrar deneyin.", CONFIG.MENU_NAME, 4);
     return;
   }
 
-  var tz = Session.getScriptTimeZone() || "Europe/Istanbul";
-  var bugunStr = Utilities.formatDate(new Date(), tz, "dd.MM.yyyy");
+  try {
+    var ana = ss.getSheetByName(CONFIG.SHEETS.MAIN) || ss.getSheets()[0];
+    var data = ss.getSheetByName(CONFIG.SHEETS.DATA);
+    var target = ss.getSheetByName(CONFIG.SHEETS.CLOSED);
 
-  var brutVarlik = safeParseFloat(ana.getRange("L4").getValue());
-  var aktifBorc = safeParseFloat(ana.getRange("M31").getValue());
-  var netVarlik = safeParseFloat(ana.getRange("P13").getValue());
-  var usdKuru = safeParseFloat(ana.getRange("N2").getValue());
-  var netUsd = usdKuru > 0 ? (netVarlik / usdKuru) : 0;
+    if (!data || !target) {
+      ss.toast("DATA veya BITEN_ISLEMLER sayfası bulunamadı!", CONFIG.MENU_NAME, 5);
+      return;
+    }
 
-  if (brutVarlik <= 0 && netVarlik <= 0) {
-    safeToast_(ss, "Portföy değerleri henüz yüklenmediği için günlük kayıt atlandı.", "Uyarı", 5);
+    if (data.getLastRow() < 2) {
+      ss.toast("DATA sayfasında arşivlenecek işlem bulunmuyor.", CONFIG.MENU_NAME, 4);
+      return;
+    }
+
+    // ANA_SAYFA üzerindeki aktif fon kodlarını oku (tasfiye tamamlandı kontrolü için)
+    var aktifAnaFonlar = {};
+    if (ana && ana.getLastColumn() >= 2) {
+      var ustBasliklar = ana.getRange(1, 2, 1, ana.getLastColumn() - 1).getValues()[0];
+      for (var c = 0; c < ustBasliklar.length; c++) {
+        var kodBaslik = String(ustBasliklar[c] || "").toUpperCase().trim();
+        if (kodBaslik) aktifAnaFonlar[kodBaslik] = true;
+      }
+    }
+
+    var numRows = data.getLastRow() - 1;
+    var numCols = data.getLastColumn();
+    var rows = data.getRange(2, 1, numRows, numCols).getValues();
+    var formulas = data.getRange(2, 1, numRows, numCols).getFormulas();
+
+    var bakiye = {};
+    var tasfiyeVar = {};
+    var tasfiyeBittiIsaretli = {};
+
+    for (var i = 0; i < rows.length; i++) {
+      var fon = String(rows[i][1] || "").toUpperCase().trim();
+      var tur = normalizeIslemTuru(rows[i][2]);
+      if (!fon && tur === "BOS") continue;
+
+      if (tur === "BILINMEYEN") {
+        ss.toast(
+          "Satır " + (i + 2) + " içinde tanınmayan işlem türü ('" + rows[i][2] + "') var. Güvenlik için işlem durduruldu.",
+          CONFIG.MENU_NAME,
+          8
+        );
+        return;
+      }
+
+      if (!fon) continue;
+
+      var adet = safeParseFloat(rows[i][3]);
+      var tutar = safeParseFloat(rows[i][5]);
+      var manuel = rows[i].length >= 9 ? safeParseFloat(rows[i][8]) : 0;
+
+      if (tur === "ALIS" || tur === "BEDELSIZ") {
+        bakiye[fon] = (bakiye[fon] || 0) + adet;
+      } else if (tur === "TEMETTU") {
+        if (adet > 0 && tutar === 0) {
+          bakiye[fon] = (bakiye[fon] || 0) + adet;
+        }
+      } else if (tur === "SATIS") {
+        bakiye[fon] = (bakiye[fon] || 0) - adet;
+      } else if (tur === "TASFIYE") {
+        if (adet > 0) {
+          bakiye[fon] = (bakiye[fon] || 0) - adet;
+        }
+        tasfiyeVar[fon] = true;
+        tasfiyeBittiIsaretli[fon] = true;
+      } else if (tur === "BOS" && (manuel > 0 || tutar > 0)) {
+        tasfiyeVar[fon] = true;
+      }
+    }
+
+    var bitenSet = {};
+    var tumFonlar = Object.keys(bakiye).concat(Object.keys(tasfiyeVar));
+    for (var fIdx = 0; fIdx < tumFonlar.length; fIdx++) {
+      var f = tumFonlar[fIdx];
+      var normalBitti = (f in bakiye) && Math.abs(bakiye[f]) < 0.0001;
+      var tasfiyeTamamlandi = tasfiyeVar[f] && (tasfiyeBittiIsaretli[f] || !aktifAnaFonlar[f]);
+      if (normalBitti || tasfiyeTamamlandi) {
+        bitenSet[f] = true;
+      }
+    }
+
+    var movePayload = [];
+    var rowsToDelete = [];
+
+    for (var j = 0; j < rows.length; j++) {
+      var fonKodu = String(rows[j][1] || "").toUpperCase().trim();
+      if (fonKodu && bitenSet[fonKodu]) {
+        var korunanSatir = [];
+        for (var col = 0; col < numCols; col++) {
+          korunanSatir.push(formulas[j][col] !== "" ? formulas[j][col] : rows[j][col]);
+        }
+        movePayload.push(korunanSatir);
+        rowsToDelete.push(j + 2);
+      }
+    }
+
+    if (movePayload.length === 0) {
+      ss.toast("Arşivlenecek tamamlanmış fon işlemi bulunamadı.", CONFIG.MENU_NAME, 4);
+      return;
+    }
+
+    // 1. Önce BITEN_ISLEMLER sayfasına yaz ve yazımı doğrula
+    var hedefBaslangic = target.getLastRow() + 1;
+    target.getRange(hedefBaslangic, 1, movePayload.length, numCols).setValues(movePayload);
+    SpreadsheetApp.flush();
+
+    if (target.getLastRow() < hedefBaslangic + movePayload.length - 1) {
+      ss.toast("Hedef sayfaya yazma doğrulanamadı; DATA sayfasından hiçbir satır silinmedi.", CONFIG.MENU_NAME, 7);
+      return;
+    }
+
+    // 2. Yalnızca taşınan satırları alttan üste tek tek sil (aktif satırların formülleri korunur)
+    for (var d = rowsToDelete.length - 1; d >= 0; d--) {
+      data.deleteRow(rowsToDelete[d]);
+    }
+
+    LOG.info(movePayload.length + " satır işlem arşivlendi.");
+    ss.toast(movePayload.length + " satır tamamlanmış işlem arşivlendi.", CONFIG.MENU_NAME, 4);
+  } catch (err) {
+    LOG.error("bitenleriArsivle hatası: " + err.message);
+    ss.toast("Arşivleme hatası: " + err.message, CONFIG.MENU_NAME, 6);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function aylikPerformansKaydet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) {
+    ss.toast("Sistem şu an meşgul, lütfen tekrar deneyin.", CONFIG.MENU_NAME, 4);
     return;
   }
 
-  var lastRow = arsiv.getLastRow();
-  var hedefSatir = lastRow + 1;
+  try {
+    var ana = ss.getSheetByName(CONFIG.SHEETS.MAIN) || ss.getSheets()[0];
+    var arsiv = ss.getSheetByName(CONFIG.SHEETS.ARCHIVE);
+    var xirr = ss.getSheetByName(CONFIG.SHEETS.XIRR);
 
-  if (lastRow >= 2) {
-    var tarihler = arsiv.getRange(2, 1, lastRow - 1, 1).getValues();
-    for (var i = 0; i < tarihler.length; i++) {
-      var hucre = tarihler[i][0];
-      var hucreStr = (hucre instanceof Date)
-        ? Utilities.formatDate(hucre, tz, "dd.MM.yyyy")
-        : String(hucre || "").trim();
-      if (hucreStr === bugunStr) {
+    if (!ana || !arsiv || !xirr) {
+      ss.toast("ANA_SAYFA, ARSIV veya XIRR_LOG sekmesi bulunamadı!", CONFIG.MENU_NAME, 5);
+      return;
+    }
+
+    var simdi = new Date();
+    var ayIdx = Number(Utilities.formatDate(simdi, "GMT+3", "M")) - 1;
+    var yilStr = Utilities.formatDate(simdi, "GMT+3", "yyyy");
+    var ay = AYLAR_TR[ayIdx] + " " + yilStr;
+
+    var saf = ana.getRange(CONFIG.CELLS.PURE_RETURN).getValue();
+    var brut = xirr.getRange(CONFIG.CELLS.XIRR_GROSS).getValue();
+    var net = xirr.getRange(CONFIG.CELLS.XIRR_NET).getValue();
+
+    var maxRow = Math.max(arsiv.getLastRow(), 2);
+    var jDegerler = arsiv.getRange(2, 10, maxRow - 1, 1).getValues();
+    var hedefSatir = -1;
+    var ilkBosSatir = -1;
+
+    for (var i = 0; i < jDegerler.length; i++) {
+      var mevcut = String(jDegerler[i][0] || "").trim();
+      if (!mevcut && ilkBosSatir === -1) {
+        ilkBosSatir = i + 2;
+      }
+      if (mevcut.toLocaleLowerCase("tr-TR") === ay.toLocaleLowerCase("tr-TR")) {
         hedefSatir = i + 2;
         break;
       }
     }
+
+    if (hedefSatir === -1) {
+      hedefSatir = (ilkBosSatir !== -1) ? ilkBosSatir : (maxRow + 1);
+    }
+
+    arsiv.getRange(hedefSatir, 10, 1, 4).setValues([[ay, saf, brut, net]]);
+    arsiv.getRange(hedefSatir, 11, 1, 3).setNumberFormat("0.00%");
+
+    LOG.info(ay + " performans mühürlendi (satır " + hedefSatir + ").");
+    ss.toast(ay + " performansı arşive mühürlendi.", CONFIG.MENU_NAME, 3);
+  } catch (err) {
+    LOG.error("aylikPerformansKaydet hatası: " + err.message);
+    ss.toast("Aylık mühürleme hatası: " + err.message, CONFIG.MENU_NAME, 5);
+  } finally {
+    lock.releaseLock();
   }
-
-  arsiv.getRange(hedefSatir, 1, 1, 5).setValues([[
-    bugunStr, brutVarlik, aktifBorc, netVarlik, netUsd
-  ]]);
-
-  safeToast_(ss, bugunStr + " tarihli günlük varlık kaydı işlendi.", "Günlük Kayıt", 4);
 }
 
-/**
- * Ay sonu saf getiri, brüt XIRR ve net XIRR oranlarını ARSIV!J:M tablosuna mühürler.
- * Aynı ay tekrar çalıştırılırsa çift satır eklemez, mevcut ayın satırını günceller.
- */
-function aylikPerformansKaydet() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-  var arsiv = ss.getSheetByName(CONFIG.SHEETS.ARSIV);
-
-  if (!ana || !arsiv) {
-    safeToast_(ss, "ANA_SAYFA veya ARSIV sekmesi bulunamadı!", "Hata", 6);
-    return;
-  }
-
-  var tz = Session.getScriptTimeZone() || "Europe/Istanbul";
-  var now = new Date();
-  var ayIdx = Number(Utilities.formatDate(now, tz, "M")) - 1;
-  var yilStr = Utilities.formatDate(now, tz, "yyyy");
-  var ayEtiketi = AYLAR_TR[ayIdx] + " " + yilStr;
-
-  var safGetiri = ana.getRange("AB8").getValue();
-  var brutXirr = ana.getRange("J13").getValue();
-  var netXirr = ana.getRange("J14").getValue();
-
-  // ARSIV J sütununda mevcut satırları tara (satır 2'den itibaren)
-  var maxRow = Math.max(arsiv.getLastRow(), 2);
-  var jVals = arsiv.getRange(2, 10, maxRow - 1, 1).getValues();
-  var hedefSatir = -1;
-  var ilkBosSatir = -1;
-
-  for (var i = 0; i < jVals.length; i++) {
-    var val = String(jVals[i][0] || "").trim();
-    if (!val && ilkBosSatir === -1) {
-      ilkBosSatir = i + 2;
-    }
-    if (val.toLocaleLowerCase("tr-TR") === ayEtiketi.toLocaleLowerCase("tr-TR")) {
-      hedefSatir = i + 2;
-      break;
+function otomatikYenile(e) {
+  if (e) {
+    var saat = new Date().getHours();
+    if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) {
+      LOG.debug("Uyku saati, otomatik yenileme pas geçildi.");
+      return;
     }
   }
 
-  if (hedefSatir === -1) {
-    hedefSatir = (ilkBosSatir !== -1) ? ilkBosSatir : (maxRow + 1);
-  }
-
-  arsiv.getRange(hedefSatir, 10, 1, 4).setValues([[
-    ayEtiketi, safGetiri, brutXirr, netXirr
-  ]]);
-
-  safeToast_(ss, ayEtiketi + " aylık performans verisi mühürlendi.", "Aylık Mühür", 5);
-}
-
-function isSleepHours_() {
-  var tz = Session.getScriptTimeZone() || "Europe/Istanbul";
-  var hour = Number(Utilities.formatDate(new Date(), tz, "H"));
-  return hour >= CONFIG.SLEEP_START_HOUR && hour < CONFIG.SLEEP_END_HOUR;
-}
-
-function otomatikYenile() {
-  if (isSleepHours_()) return;
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-  if (!ana) {
-    safeToast_(ss, "ANA_SAYFA bulunamadı!", "Hata", 5);
-    return;
-  }
-  ana.getRange("Y1").setValue(new Date().toISOString());
-}
-
-function manuelCanliYenile() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var ana = ss.getSheetByName(CONFIG.SHEETS.ANA);
-  if (!ana) {
-    safeToast_(ss, "ANA_SAYFA bulunamadı!", "Hata", 5);
-    return;
-  }
-  ana.getRange("Y1").setValue("FORCE_" + new Date().toISOString());
-  safeToast_(ss, "Canlı fiyat yenilemesi tetiklendi.", "Yenileniyor", 4);
-}
-
-function apiUyandir() {
-  if (isSleepHours_()) return;
-  var baseUrl = String(CONFIG.API_URL || "").replace(/\/+$/, "");
-  if (!baseUrl || baseUrl.indexOf("SIZIN-SERVIS-ADINIZ") !== -1) return;
   try {
-    UrlFetchApp.fetch(baseUrl + "/health", { muteHttpExceptions: true, timeout: 15000 });
-  } catch (e) {}
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var hedefAd = CONFIG.SHEETS.MAIN ? String(CONFIG.SHEETS.MAIN).trim() : "";
+    var sheet = hedefAd !== "" ? ss.getSheetByName(hedefAd) : ss.getSheets()[0];
+    if (!sheet) sheet = ss.getSheets()[0];
+
+    var damga = new Date().toISOString();
+    sheet.getRange(CONFIG.REFRESH_CELL).setValue(e ? damga : ("FORCE_" + damga));
+
+    LOG.info("Sayfa yenileme tetiklendi.");
+    if (!e) {
+      ss.toast("Canlı fiyat yenileme tetiklendi (" + sheet.getName() + "!" + CONFIG.REFRESH_CELL + ").", CONFIG.MENU_NAME, 3);
+    }
+  } catch (err) {
+    LOG.error("otomatikYenile hatası: " + err.message);
+  }
 }
 
-function apiUyandirManuel() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  var baseUrl = String(CONFIG.API_URL || "").replace(/\/+$/, "");
-  if (!baseUrl || baseUrl.indexOf("SIZIN-SERVIS-ADINIZ") !== -1) {
-    safeToast_(ss, "Önce Apps Script içindeki CONFIG.API_URL adresini ayarlayın.", "Uyarı", 5);
-    return;
+/* ============================================================
+   9. API UYANDIRMA (AKILLI KEEP-ALIVE)
+   ============================================================ */
+function apiUyandir(e) {
+  if (e) {
+    var saat = new Date().getHours();
+    if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) {
+      LOG.debug("Uyku saati, API uyandırma pas geçildi.");
+      return;
+    }
   }
+
   try {
-    var res = UrlFetchApp.fetch(baseUrl + "/health", { muteHttpExceptions: true, timeout: 15000 });
-    safeToast_(ss, "Sunucu yanıtı: HTTP " + res.getResponseCode(), "Sunucu Durumu", 4);
-  } catch (e) {
-    safeToast_(ss, "Sunucuya ulaşılamadı: " + e, "Bağlantı Hatası", 6);
-  }
-}
-
-function driveYedekTetikle() {
-  var ss = SpreadsheetApp.getActiveSpreadsheet();
-  if (typeof otomatikYedekAlVeTemizle === "function") {
-    otomatikYedekAlVeTemizle();
-  } else {
-    safeToast_(
-      ss,
-      "Drive yedekleme modülü yüklü değil. İsterseniz depodaki 'opsiyonel_drive_yedek.gs' dosyasını projeye ekleyebilirsiniz.",
-      "İsteğe Bağlı Modül",
-      7
-    );
+    var healthUrl = CONFIG.API_URL.replace(/\/+$/, "") + "/health";
+    var res = UrlFetchApp.fetch(healthUrl, {
+      muteHttpExceptions: true,
+      headers: getAuthHeaders()
+    });
+    LOG.debug("API uyanık tutma sinyali gönderildi.");
+    if (!e) {
+      var kod = res.getResponseCode();
+      var mesaj = kod === 200 ? "Sunucu aktif (HTTP 200)." : "Sunucu yanıt kodu: " + kod;
+      SpreadsheetApp.getActiveSpreadsheet().toast(mesaj, CONFIG.MENU_NAME, 4);
+    }
+  } catch (err) {
+    LOG.warn("API Uyandırma sinyali uyarısı: " + err.message);
+    if (!e) {
+      SpreadsheetApp.getActiveSpreadsheet().toast("Sunucuya ulaşılamadı: " + err.message, CONFIG.MENU_NAME, 5);
+    }
   }
 }
