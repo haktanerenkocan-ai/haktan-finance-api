@@ -119,9 +119,11 @@ def test_rate_limit_blocks_excess_requests(monkeypatch):
     monkeypatch.setattr(bridge, "UNAUTH_RATE_LIMIT_PER_MIN", 3)
     client = bridge.app.test_client()
 
+    # Proxy arkasında istemci IP'si X-Forwarded-For zincirinin sonuna eklenir
     for _ in range(3):
-        assert client.get("/toplu_fiyat").status_code == 200
+        res = client.get("/toplu_fiyat", headers={"X-Forwarded-For": "5.5.5.5"})
+        assert res.status_code == 200
 
-    # Sahte X-Forwarded-For başlığı gönderilse bile limit aşılmamalı
-    blocked = client.get("/toplu_fiyat", headers={"X-Forwarded-For": "1.2.3.4"})
+    # İstemci başa sahte IP eklese bile sondaki gerçek IP (5.5.5.5) sabit kaldığı için limit aşılmalı
+    blocked = client.get("/toplu_fiyat", headers={"X-Forwarded-For": "1.2.3.4, 5.5.5.5"})
     assert blocked.status_code == 429
