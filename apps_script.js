@@ -90,9 +90,9 @@ function driveYedekTetikle() {
     otomatikYedekAlVeTemizle();
   } else {
     SpreadsheetApp.getActiveSpreadsheet().toast(
-      "Drive yedek modülü (opsiyonel_drive_yedek.gs) bu projeye eklenmemiş.",
+      "Drive yedekleme modülü bu şablona dahil değildir. İsterseniz depodaki 'opsiyonel_drive_yedek.gs' dosyasını Apps Script projenize ekleyerek kullanabilirsiniz.",
       CONFIG.MENU_NAME,
-      6
+      7
     );
   }
 }
@@ -958,3 +958,13 @@ function apiUyandir(e) {
     }
   }
 }
+
+/* ============================================================
+   10. OPSİYONEL GOOGLE DRIVE YEDEKLEME MODÜLÜ BİLGİLENDİRMESİ
+   ============================================================
+   Not: Bu ana betikte en az yetki ilkesi gereği DriveApp kullanılmamıştır.
+   Otomatik Google Drive yedeklemesi kullanmak isterseniz, GitHub deposundaki
+   'opsiyonel_drive_yedek.gs' dosyasını bu Apps Script projesine ayrı bir
+   komut dosyası olarak ekleyebilirsiniz. Modül eklendiğinde menüdeki
+   '💾 Drive Yedeği Al' seçeneği otomatik olarak aktifleşir.
+   ============================================================ */
