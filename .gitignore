@@ -8,3 +8,6 @@ ENV/
 .DS_Store
 .vscode/
 .idea/
+.env.*
+.pytest_cache/
+Thumbs.db
