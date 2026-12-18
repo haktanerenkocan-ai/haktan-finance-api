@@ -6,8 +6,9 @@
 
 - **Merkezi Veri Toplama Yok:** Uygulama herhangi bir merkezi veri tabanına, harici analitik aracına veya geliştirici sunucusuna veri göndermez.
 - **Portföy Mahremiyeti:** Google E-Tablolar üzerindeki fon adetleri, maliyetler veya kişisel portföy büyüklükleri API sunucusuna iletilmez; API yalnızca talep edilen fon kodlarını (`AFT`, `KZL` vb.) işler.
-- **Tam Erişim Kilidi (`ADMIN_TOKEN`):** Ortam değişkeni olarak `ADMIN_TOKEN` tanımlandığında, `/health` sağlık kontrolü hariç tüm veri uç noktaları (`/toplu_fiyat`, `/toplu_degisim`), API kayıtları (`/api/*`) ve web kontrol paneli (`/`) şifre koruması altına alınır.
-- **Kötüye Kullanım Koruması:** Tek istekte maksimum fon kodu sınırı (`MAX_FUNDS_PER_REQUEST`) ve IP bazlı hız sınırı (`RATE_LIMIT_PER_MIN`) ile dışarıdan gelebilecek aşırı yük denemeleri engellenir.
+- **Erişim Kontrolü (`ADMIN_TOKEN`):** Ortam değişkeni olarak `ADMIN_TOKEN` tanımlandığında, `/health` sağlık kontrolü hariç tüm veri ve yönetim uç noktaları (`/toplu_fiyat`, `/toplu_degisim`, `/api/*`) `X-Api-Key` HTTP başlığıyla şifre koruması altına alınır *(URL üzerinde `?token=` parametresi güvenlik nedeniyle desteklenmez)*. Web kontrol panelinin (`/`) arayüzü herkese açık olsa da panel üzerinden yapılan sorgu ve yönetim işlemleri `ADMIN_TOKEN` doğrulaması gerektirir.
+- **Anahtar Saklama ve En Az Yetki:** Apps Script tarafında `API_KEY` değerinin kod içine sabitlenmek yerine **Proje Ayarları > Komut Dosyası Özellikleri (`Script Properties`)** altında tutulması önerilir. Ana `apps_script.js` dosyası Google Drive izni istemez; yedekleme yalnızca isteğe bağlı `opsiyonel_drive_yedek.gs` modülü eklendiğinde etkinleşir.
+- **Kötüye Kullanım Koruması:** Tek istekte maksimum fon kodu sınırı (`MAX_FUNDS_PER_REQUEST`), doğrulanmış istekler için IP bazlı hız sınırı (`RATE_LIMIT_PER_MIN`) ve anahtarsız/hatalı anahtarlı istekler için ayrı hız sınırı (`UNAUTH_RATE_LIMIT_PER_MIN`) ile aşırı yük denemeleri engellenir.
 
 ## Güvenlik Açığı Bildirimi
 
