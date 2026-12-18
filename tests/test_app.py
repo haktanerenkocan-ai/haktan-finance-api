@@ -1,3 +1,5 @@
+import threading
+import time
 import pandas as pd
 import pytest
 import app as bridge
@@ -5,12 +7,21 @@ import app as bridge
 
 @pytest.fixture(autouse=True)
 def reset_state(monkeypatch):
-    bridge.FUND_CACHE.clear()
-    bridge.RATE_LIMIT_BUCKETS.clear()
-    bridge.ISLEM_LOGLARI.clear()
+    with bridge.STATE_LOCK:
+        bridge.FUND_CACHE.clear()
+        bridge.RATE_LIMIT_BUCKETS.clear()
+        bridge.ISLEM_LOGLARI.clear()
+        bridge.TEFAS_DURUM.clear()
+        bridge.TEFAS_DURUM.update({
+            "aktif": None,
+            "mesaj": "Henüz kontrol edilmedi",
+            "son_kontrol": "-",
+        })
+    monkeypatch.setattr(bridge, "TEFAS_COOLDOWN_UNTIL", 0.0)
     monkeypatch.setattr(bridge, "ADMIN_TOKEN", "")
     monkeypatch.setattr(bridge, "RATE_LIMIT_PER_MIN", 60)
     monkeypatch.setattr(bridge, "UNAUTH_RATE_LIMIT_PER_MIN", 20)
+    monkeypatch.setattr(bridge, "FETCH_LOCK_WAIT_SEC", 10.0)
 
 
 def mock_df(rows):
@@ -102,6 +113,114 @@ def test_invalid_code_returns_kod_yok(monkeypatch):
     assert res.get_json() == {"OLMAYAN": "KOD YOK"}
 
 
+def test_empty_other_kinds_return_kod_yok(monkeypatch):
+    def fake_fetch(start, end, kind="YAT"):
+        if kind == "YAT":
+            return mock_df([
+                {"fund_code": "AFT", "date": "2026-12-15", "price": 1.25}
+            ])
+        return pd.DataFrame()
+
+    monkeypatch.setattr(bridge.tefas_crawler, "fetch", fake_fetch)
+    client = bridge.app.test_client()
+
+    res = client.get("/toplu_fiyat?kodlar=OLMAYAN")
+    assert res.status_code == 200
+    assert res.get_json() == {"OLMAYAN": "KOD YOK"}
+    assert bridge.TEFAS_DURUM["aktif"] is True
+
+
+def test_all_kinds_empty_returns_503(monkeypatch):
+    def fake_fetch(start, end, kind="YAT"):
+        return pd.DataFrame()
+
+    monkeypatch.setattr(bridge.tefas_crawler, "fetch", fake_fetch)
+    client = bridge.app.test_client()
+
+    res = client.get("/toplu_fiyat?kodlar=AFT")
+    assert res.status_code == 503
+    assert bridge.TEFAS_DURUM["aktif"] is False
+
+
+def test_rate_limit_error_returns_fast_503_and_cooldown(monkeypatch):
+    class TefasRateLimitError(Exception):
+        def __init__(self, msg, retry_after=45):
+            super().__init__(msg)
+            self.retry_after = retry_after
+
+    calls = {"count": 0}
+
+    def fake_fetch(start, end, kind="YAT"):
+        calls["count"] += 1
+        raise TefasRateLimitError("Rate limit exceeded", retry_after=45)
+
+    monkeypatch.setattr(bridge.tefas_crawler, "fetch", fake_fetch)
+    client = bridge.app.test_client()
+
+    r1 = client.get("/toplu_fiyat?kodlar=AFT")
+    assert r1.status_code == 503
+    assert calls["count"] == 1
+    body1 = r1.get_json()
+    assert body1["retry_after"] == 45
+    assert r1.headers.get("Retry-After") == "45"
+
+    # Bekleme penceresi aktifken ikinci istek TEFAS'a gitmeden hızlıca 503 dönmeli
+    r2 = client.get("/toplu_fiyat?kodlar=AFT")
+    assert r2.status_code == 503
+    assert calls["count"] == 1
+    assert r2.get_json()["retry_after"] >= 1
+
+
+def test_concurrent_cold_requests_single_flight(monkeypatch):
+    calls = {"count": 0}
+    counter_lock = threading.Lock()
+
+    def fake_fetch(start, end, kind="YAT"):
+        with counter_lock:
+            calls["count"] += 1
+        time.sleep(0.25)
+        if kind == "YAT":
+            return mock_df([
+                {"fund_code": "AFT", "date": "2026-12-15", "price": 1.05}
+            ])
+        return pd.DataFrame()
+
+    monkeypatch.setattr(bridge.tefas_crawler, "fetch", fake_fetch)
+
+    results = []
+    barrier = threading.Barrier(2)
+
+    def worker():
+        c = bridge.app.test_client()
+        barrier.wait()
+        res = c.get("/toplu_fiyat?kodlar=AFT")
+        results.append((res.status_code, res.get_json()))
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert calls["count"] == 1
+    assert results == [(200, {"AFT": 1.05}), (200, {"AFT": 1.05})]
+
+
+def test_fetch_lock_timeout_returns_503(monkeypatch):
+    monkeypatch.setattr(bridge, "FETCH_LOCK_WAIT_SEC", 0.05)
+    client = bridge.app.test_client()
+
+    acquired = bridge.FETCH_LOCK.acquire(timeout=1.0)
+    assert acquired
+    try:
+        res = client.get("/toplu_fiyat?kodlar=AFT")
+        assert res.status_code == 503
+        assert res.headers.get("Retry-After") == "5"
+    finally:
+        bridge.FETCH_LOCK.release()
+
+
 def test_auth_header_only_and_utf8(monkeypatch):
     monkeypatch.setattr(bridge, "ADMIN_TOKEN", "Şifre_123!")
     monkeypatch.setitem(bridge.TEFAS_DURUM, "aktif", True)
@@ -114,6 +233,14 @@ def test_auth_header_only_and_utf8(monkeypatch):
     # URL-encoded header kabul edilmeli
     r_ok = client.get("/api/sistem_durumu", headers={"X-Api-Key": "%C5%9Eifre_123%21"})
     assert r_ok.status_code == 200
+
+
+def test_auth_non_dict_json_returns_403_not_500(monkeypatch):
+    monkeypatch.setattr(bridge, "ADMIN_TOKEN", "gizli_token")
+    client = bridge.app.test_client()
+
+    res = client.post("/api/cache_temizle", json=[1, 2, 3])
+    assert res.status_code == 403
 
 
 def test_rate_limit_blocks_excess_requests(monkeypatch):
