@@ -1,5 +1,5 @@
 # ============================================================
-# TEFAS Sheets Bridge (v7.1.1)
+# TEFAS Sheets Bridge (v7.1.2)
 # Copyright (C) 2026 Haktan Eren Koçan (haktanerenkocan@gmail.com)
 # Lisans: GNU Affero General Public License v3.0 (AGPL-3.0)
 # ============================================================
@@ -7,7 +7,10 @@
 import os
 import gc
 import hmac
+import math
+import re
 import time
+import threading
 from collections import deque
 from datetime import datetime, timedelta, timezone
 from urllib.parse import unquote
@@ -20,21 +23,29 @@ tefas_crawler = Crawler()
 # ============================================================
 # ORTAM DEĞİŞKENLERİ & YAPILANDIRMA
 # ============================================================
-APP_VERSION = "v7.1.1"
+APP_VERSION = "v7.1.2"
 APP_TITLE = os.environ.get("APP_TITLE", "TEFAS SHEETS BRIDGE")
 APP_SUBTITLE = os.environ.get("APP_SUBTITLE", "Açık Kaynak TEFAS Veri Köprüsü & Canlı İzleme Paneli")
 DEFAULT_FUNDS_RAW = os.environ.get("DEFAULT_FUNDS", "AFT,GUH,KZL,GTL,AK3")
 DEFAULT_FUNDS = [k.strip().upper() for k in DEFAULT_FUNDS_RAW.split(",") if k.strip()]
-CACHE_SURESI = int(os.environ.get("CACHE_TTL_SEC", 900))             # Varsayılan: 15 dakika (900 sn)
-ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()              # Doldurulursa tüm uç noktalar ve panel kilitlenir
+CACHE_SURESI = int(os.environ.get("CACHE_TTL_SEC", 900))                  # Varsayılan: 15 dakika (900 sn)
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()                   # Doldurulursa tüm veri/yönetim uç noktaları kilitlenir (panel HTML açıktır)
 MAX_FUNDS_PER_REQUEST = int(os.environ.get("MAX_FUNDS_PER_REQUEST", 50))
 RATE_LIMIT_PER_MIN = int(os.environ.get("RATE_LIMIT_PER_MIN", 60))
 UNAUTH_RATE_LIMIT_PER_MIN = int(os.environ.get("UNAUTH_RATE_LIMIT_PER_MIN", 20))
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", 15))
+FETCH_LOCK_WAIT_SEC = float(os.environ.get("FETCH_LOCK_WAIT_SEC", 10))
+TEFAS_RATE_LIMIT_COOLDOWN_SEC = int(os.environ.get("TEFAS_RATE_LIMIT_COOLDOWN_SEC", 60))
 
 # Türkiye Saat Dilimi (GMT+3)
 TR_TZ = timezone(timedelta(hours=3))
 BASLANGIC_ZAMANI = time.time()
+
+# Eşzamanlı Erişim Kilitleri
+# Kilit sırası kuralı: STATE_LOCK yalnızca kısa bellek içi okuma/yazma için tutulur;
+# ağ isteği veya FETCH_LOCK beklemesi sırasında asla elde tutulmaz.
+STATE_LOCK = threading.Lock()
+FETCH_LOCK = threading.Lock()
 
 # Fon Bazlı Akıllı Önbellek
 FUND_CACHE = {}
@@ -45,12 +56,60 @@ RATE_LIMIT_BUCKETS = {}
 # Son 12 İsteği Tutan Hafif Log Kuyruğu
 ISLEM_LOGLARI = deque(maxlen=12)
 
-# TEFAS Sağlık Durumu Takibi
+# TEFAS Sağlık Durumu & Hız Sınırı Bekleme Penceresi
+TEFAS_COOLDOWN_UNTIL = 0.0
 TEFAS_DURUM = {
     "aktif": None,
     "mesaj": "Henüz kontrol edilmedi",
     "son_kontrol": "-"
 }
+
+
+def _get_rate_limit_exc_types():
+    found = []
+    for mod_name in ("pytefas", "pytefas.exceptions"):
+        try:
+            mod = __import__(mod_name, fromlist=["TefasRateLimitError"])
+            cls = getattr(mod, "TefasRateLimitError", None)
+            if isinstance(cls, type) and issubclass(cls, BaseException) and cls not in found:
+                found.append(cls)
+        except Exception:
+            pass
+    return tuple(found)
+
+
+RATE_LIMIT_EXC_TYPES = _get_rate_limit_exc_types()
+
+
+def _is_rate_limit_error(exc):
+    if RATE_LIMIT_EXC_TYPES and isinstance(exc, RATE_LIMIT_EXC_TYPES):
+        return True
+    name = type(exc).__name__.lower()
+    if "ratelimit" in name:
+        return True
+    msg = str(exc).lower()
+    return ("too many requests" in msg) or ("429" in msg and "rate" in msg)
+
+
+def _extract_retry_after(exc, default=None):
+    fallback = max(1, int(TEFAS_RATE_LIMIT_COOLDOWN_SEC if default is None else default))
+    for attr in ("retry_after", "wait_seconds", "reset_after", "reset_in"):
+        val = getattr(exc, attr, None)
+        if isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
+            return max(1, int(math.ceil(val)))
+    m = re.search(
+        r"(\d+(?:\.\d+)?)\s*(?:s|sn|sec|secs|second|seconds|saniye)\b",
+        str(exc),
+        re.IGNORECASE,
+    )
+    if m:
+        try:
+            val = float(m.group(1))
+            if 1 <= val <= 300:
+                return int(math.ceil(val))
+        except ValueError:
+            pass
+    return fallback
 
 
 def simdi_str():
@@ -78,14 +137,16 @@ def istemci_turu(req):
 
 
 def log_ekle(kaynak, endpoint, detay, sure_ms, durum):
-    ISLEM_LOGLARI.appendleft({
+    kayit = {
         "zaman": datetime.now(TR_TZ).strftime("%H:%M:%S"),
         "kaynak": kaynak,
         "endpoint": endpoint,
         "detay": detay,
         "sure_ms": round(sure_ms, 1),
         "durum": durum
-    })
+    }
+    with STATE_LOCK:
+        ISLEM_LOGLARI.appendleft(kayit)
 
 
 def get_client_ip(req):
@@ -105,24 +166,25 @@ def check_rate_limit(req):
     simdi = time.time()
     pencere = 60.0
 
-    if len(RATE_LIMIT_BUCKETS) > 500:
-        silinecekler = [k for k, v in RATE_LIMIT_BUCKETS.items() if not v or (simdi - v[-1] > pencere)]
-        for k in silinecekler:
-            del RATE_LIMIT_BUCKETS[k]
+    with STATE_LOCK:
+        if len(RATE_LIMIT_BUCKETS) > 500:
+            silinecekler = [k for k, v in RATE_LIMIT_BUCKETS.items() if not v or (simdi - v[-1] > pencere)]
+            for k in silinecekler:
+                del RATE_LIMIT_BUCKETS[k]
 
-    kuyruk = RATE_LIMIT_BUCKETS.get(ip)
-    if kuyruk is None:
-        kuyruk = deque()
-        RATE_LIMIT_BUCKETS[ip] = kuyruk
+        kuyruk = RATE_LIMIT_BUCKETS.get(ip)
+        if kuyruk is None:
+            kuyruk = deque()
+            RATE_LIMIT_BUCKETS[ip] = kuyruk
 
-    while kuyruk and (simdi - kuyruk[0] > pencere):
-        kuyruk.popleft()
+        while kuyruk and (simdi - kuyruk[0] > pencere):
+            kuyruk.popleft()
 
-    if len(kuyruk) >= limit:
-        return False
+        if len(kuyruk) >= limit:
+            return False
 
-    kuyruk.append(simdi)
-    return True
+        kuyruk.append(simdi)
+        return True
 
 
 def is_authorized(req):
@@ -143,8 +205,9 @@ def is_authorized(req):
             gelen = auth_header[7:].strip()
 
     if not gelen and req.is_json:
-        data = req.get_json(silent=True) or {}
-        gelen = str(data.get("token") or data.get("api_key") or "").strip()
+        data = req.get_json(silent=True)
+        if isinstance(data, dict):
+            gelen = str(data.get("token") or data.get("api_key") or "").strip()
 
     if not gelen:
         return False
@@ -159,148 +222,264 @@ def is_authorized(req):
         return False
 
 
+def _fill_from_cache(kodlar, simdi, sonuclar_fiyat, sonuclar_degisim, detaylar):
+    # Bu yardımcı yalnızca STATE_LOCK tutulurken çağrılmalıdır.
+    eksik = []
+    for kod in kodlar:
+        kayit = FUND_CACHE.get(kod)
+        if kayit and (simdi - kayit["ts"] < CACHE_SURESI):
+            kalan = int(CACHE_SURESI - (simdi - kayit["ts"]))
+            sonuclar_fiyat[kod] = kayit["fiyat"]
+            sonuclar_degisim[kod] = kayit["degisim"]
+            detaylar[kod] = {
+                "fiyat": kayit["fiyat"],
+                "degisim": kayit["degisim"],
+                "durum": "OK",
+                "kaynak": "CACHE",
+                "kalan_sn": kalan,
+                "cekim_zamani": kayit["cekim_zamani"],
+                "bulten_tarihi": kayit["bulten_tarihi"]
+            }
+        else:
+            eksik.append(kod)
+    return eksik
+
+
+def _mark_error_entries(kodlar, sonuclar_fiyat, sonuclar_degisim, detaylar, zaman_etiketi):
+    for kod in kodlar:
+        sonuclar_fiyat[kod] = "HATA"
+        sonuclar_degisim[kod] = "HATA"
+        detaylar[kod] = {
+            "fiyat": None,
+            "degisim": None,
+            "durum": "TEFAS_HATA",
+            "kaynak": "HATA",
+            "kalan_sn": 0,
+            "cekim_zamani": zaman_etiketi,
+            "bulten_tarihi": "-"
+        }
+
+
+def _error_503_response(hata_bilgisi=None):
+    if hata_bilgisi:
+        retry_after = max(1, int(hata_bilgisi.get("retry_after", 5)))
+        mesaj = hata_bilgisi.get("mesaj") or "TEFAS servisine şu an ulaşılamıyor."
+        resp = jsonify({"error": mesaj, "retry_after": retry_after})
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 503
+    return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor."}), 503
+
+
 def get_pytefas_data(kodlar, force_refresh=False):
-    global TEFAS_DURUM
+    global TEFAS_DURUM, TEFAS_COOLDOWN_UNTIL
     simdi = time.time()
     zaman_etiketi = simdi_str()
 
     sonuclar_fiyat = {}
     sonuclar_degisim = {}
     detaylar = {}
-    eksik_kodlar = []
 
     if not force_refresh:
-        for kod in kodlar:
-            kayit = FUND_CACHE.get(kod)
-            if kayit and (simdi - kayit["ts"] < CACHE_SURESI):
-                kalan = int(CACHE_SURESI - (simdi - kayit["ts"]))
-                sonuclar_fiyat[kod] = kayit["fiyat"]
-                sonuclar_degisim[kod] = kayit["degisim"]
-                detaylar[kod] = {
-                    "fiyat": kayit["fiyat"],
-                    "degisim": kayit["degisim"],
-                    "durum": "OK",
-                    "kaynak": "CACHE",
-                    "kalan_sn": kalan,
-                    "cekim_zamani": kayit["cekim_zamani"],
-                    "bulten_tarihi": kayit["bulten_tarihi"]
-                }
-            else:
-                eksik_kodlar.append(kod)
+        with STATE_LOCK:
+            eksik_kodlar = _fill_from_cache(kodlar, simdi, sonuclar_fiyat, sonuclar_degisim, detaylar)
     else:
         eksik_kodlar = list(kodlar)
 
     if not eksik_kodlar:
-        return sonuclar_fiyat, sonuclar_degisim, detaylar, False
+        return sonuclar_fiyat, sonuclar_degisim, detaylar, False, None
 
-    bugun = datetime.now(TR_TZ)
-    baslangic = (bugun - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
-    bitis = bugun.strftime("%Y-%m-%d")
+    # TEFAS hız sınırı bekleme penceresindeyse kilidi ve dış isteği pas geçip hızlı dön
+    with STATE_LOCK:
+        cooldown_kalan = int(math.ceil(TEFAS_COOLDOWN_UNTIL - time.time()))
+    if cooldown_kalan > 0:
+        _mark_error_entries(eksik_kodlar, sonuclar_fiyat, sonuclar_degisim, detaylar, zaman_etiketi)
+        herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
+        hata_bilgisi = {
+            "retry_after": cooldown_kalan,
+            "mesaj": f"TEFAS hız sınırına takıldı. Lütfen {cooldown_kalan} saniye bekleyip tekrar deneyin."
+        }
+        return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok), hata_bilgisi
 
-    kalan_kodlar = set(eksik_kodlar)
-    basarisiz_turler = []
+    # Aynı anda yalnızca tek thread TEFAS çekimi yapar (single-flight)
+    acquired = FETCH_LOCK.acquire(timeout=max(0.5, FETCH_LOCK_WAIT_SEC))
+    if not acquired:
+        _mark_error_entries(eksik_kodlar, sonuclar_fiyat, sonuclar_degisim, detaylar, zaman_etiketi)
+        herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
+        hata_bilgisi = {
+            "retry_after": 5,
+            "mesaj": "TEFAS sorgusu şu an devam ediyor. Lütfen birkaç saniye sonra tekrar deneyin."
+        }
+        return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok), hata_bilgisi
 
-    for fon_turu in ("YAT", "EMK", "BYF"):
-        if not kalan_kodlar:
-            break
-        try:
-            df = tefas_crawler.fetch(start=baslangic, end=bitis, kind=fon_turu)
-            if df is not None and not df.empty:
+    try:
+        simdi = time.time()
+        zaman_etiketi = simdi_str()
+
+        # Beklerken önceki thread önbelleği doldurmuş olabilir
+        if not force_refresh:
+            with STATE_LOCK:
+                eksik_kodlar = _fill_from_cache(eksik_kodlar, simdi, sonuclar_fiyat, sonuclar_degisim, detaylar)
+            if not eksik_kodlar:
+                return sonuclar_fiyat, sonuclar_degisim, detaylar, False, None
+
+        # Beklerken önceki thread hız sınırına takılmış olabilir
+        with STATE_LOCK:
+            cooldown_kalan = int(math.ceil(TEFAS_COOLDOWN_UNTIL - time.time()))
+        if cooldown_kalan > 0:
+            _mark_error_entries(eksik_kodlar, sonuclar_fiyat, sonuclar_degisim, detaylar, zaman_etiketi)
+            herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
+            hata_bilgisi = {
+                "retry_after": cooldown_kalan,
+                "mesaj": f"TEFAS hız sınırına takıldı. Lütfen {cooldown_kalan} saniye bekleyip tekrar deneyin."
+            }
+            return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok), hata_bilgisi
+
+        bugun = datetime.now(TR_TZ)
+        baslangic = (bugun - timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d")
+        bitis = bugun.strftime("%Y-%m-%d")
+
+        kalan_kodlar = set(eksik_kodlar)
+        basarisiz_turler = []
+        bos_turler = []
+        herhangi_dolu_tablo = False
+        rate_limited_retry = 0
+
+        for fon_turu in ("YAT", "EMK", "BYF"):
+            if not kalan_kodlar:
+                break
+            try:
+                df = tefas_crawler.fetch(start=baslangic, end=bitis, kind=fon_turu)
+                if df is None:
+                    basarisiz_turler.append(fon_turu)
+                    continue
+                if df.empty:
+                    bos_turler.append(fon_turu)
+                    continue
+
+                herhangi_dolu_tablo = True
                 df = df.sort_values(by="date", ascending=True)
+                kayit_ts = time.time()
+                kayit_zamani = simdi_str()
 
+                yeni_cache = {}
                 bulunanlar = set()
                 for kod in list(kalan_kodlar):
                     fon_df = df[df["fund_code"] == kod]
                     if not fon_df.empty:
                         son_satir = fon_df.iloc[-1]
-                        son_fiyat = float(son_satir["price"])
+                        ham_fiyat = son_satir["price"]
+                        if ham_fiyat is None:
+                            continue
+                        try:
+                            son_fiyat = float(ham_fiyat)
+                        except (TypeError, ValueError):
+                            continue
+                        if not math.isfinite(son_fiyat) or son_fiyat <= 0:
+                            continue
+
                         bulten_tarihi = str(son_satir["date"])[:10]
-
-                        if son_fiyat > 0:
-                            degisim = 0.0
-                            if len(fon_df) >= 2:
-                                onceki_fiyat = float(fon_df.iloc[-2]["price"])
-                                if onceki_fiyat > 0:
+                        degisim = 0.0
+                        if len(fon_df) >= 2:
+                            ham_onceki = fon_df.iloc[-2]["price"]
+                            try:
+                                onceki_fiyat = float(ham_onceki)
+                                if math.isfinite(onceki_fiyat) and onceki_fiyat > 0:
                                     degisim = (son_fiyat - onceki_fiyat) / onceki_fiyat
+                            except (TypeError, ValueError):
+                                pass
 
-                            sonuclar_fiyat[kod] = son_fiyat
-                            sonuclar_degisim[kod] = degisim
+                        sonuclar_fiyat[kod] = son_fiyat
+                        sonuclar_degisim[kod] = degisim
 
-                            FUND_CACHE[kod] = {
-                                "ts": simdi,
-                                "fiyat": son_fiyat,
-                                "degisim": degisim,
-                                "cekim_zamani": zaman_etiketi,
-                                "bulten_tarihi": bulten_tarihi
-                            }
+                        yeni_cache[kod] = {
+                            "ts": kayit_ts,
+                            "fiyat": son_fiyat,
+                            "degisim": degisim,
+                            "cekim_zamani": kayit_zamani,
+                            "bulten_tarihi": bulten_tarihi
+                        }
 
-                            detaylar[kod] = {
-                                "fiyat": son_fiyat,
-                                "degisim": degisim,
-                                "durum": "OK",
-                                "kaynak": f"CANLI ({fon_turu})",
-                                "kalan_sn": CACHE_SURESI,
-                                "cekim_zamani": zaman_etiketi,
-                                "bulten_tarihi": bulten_tarihi
-                            }
-                            bulunanlar.add(kod)
+                        detaylar[kod] = {
+                            "fiyat": son_fiyat,
+                            "degisim": degisim,
+                            "durum": "OK",
+                            "kaynak": f"CANLI ({fon_turu})",
+                            "kalan_sn": CACHE_SURESI,
+                            "cekim_zamani": kayit_zamani,
+                            "bulten_tarihi": bulten_tarihi
+                        }
+                        bulunanlar.add(kod)
+
+                if yeni_cache:
+                    with STATE_LOCK:
+                        FUND_CACHE.update(yeni_cache)
 
                 kalan_kodlar -= bulunanlar
                 del df
                 gc.collect()
-            else:
+            except Exception as e:
+                print(f"pytefas Hatası ({fon_turu}): {str(e)}")
+                if _is_rate_limit_error(e):
+                    rate_limited_retry = _extract_retry_after(e)
+                    with STATE_LOCK:
+                        TEFAS_COOLDOWN_UNTIL = max(TEFAS_COOLDOWN_UNTIL, time.time() + rate_limited_retry)
+                    basarisiz_turler.append(fon_turu)
+                    gc.collect()
+                    break
                 basarisiz_turler.append(fon_turu)
-        except Exception as e:
-            print(f"pytefas Hatası ({fon_turu}): {str(e)}")
-            basarisiz_turler.append(fon_turu)
-            gc.collect()
+                gc.collect()
 
-    # Kısmi veya tam kesinti durumunda:
-    # Çözülemeyen kodlar için "HATA" işaretlenir. En az bir fon başarıyla çözüldüyse
-    # geçerli fonların fiyatları döndürülür (tam_kesinti = False). Hiçbir fon çözülemediyse
-    # HTTP 503 döndürülür (tam_kesinti = True).
-    if kalan_kodlar and basarisiz_turler:
-        hata_detay = ", ".join(basarisiz_turler)
-        TEFAS_DURUM = {
-            "aktif": False,
-            "mesaj": f"TEFAS kısmi/tam kesinti ({hata_detay} yanıt vermedi).",
-            "son_kontrol": zaman_etiketi
-        }
+        # En az bir fon türü dolu geldiyse ve gerçek hata (exception/None) yoksa,
+        # diğer türlerin boş DataFrame döndürmesi kesinti sayılmaz; kalan kodlar KOD YOK olur.
+        # Tüm türler boş döndüyse sessiz kesinti kabul edilir.
+        tum_bos = (not herhangi_dolu_tablo) and bool(bos_turler)
+        if kalan_kodlar and (basarisiz_turler or tum_bos):
+            hata_bilgisi = None
+            if rate_limited_retry > 0:
+                durum_mesaj = f"TEFAS hız sınırına takıldı. {rate_limited_retry} sn sonra tekrar deneyin."
+                hata_bilgisi = {
+                    "retry_after": rate_limited_retry,
+                    "mesaj": f"TEFAS hız sınırına takıldı. Lütfen {rate_limited_retry} saniye bekleyip tekrar deneyin."
+                }
+            elif basarisiz_turler:
+                hata_detay = ", ".join(basarisiz_turler)
+                durum_mesaj = f"TEFAS kısmi/tam kesinti ({hata_detay} yanıt vermedi)."
+            else:
+                durum_mesaj = "TEFAS tüm fon türlerinde boş yanıt döndürdü."
+
+            with STATE_LOCK:
+                TEFAS_DURUM = {
+                    "aktif": False,
+                    "mesaj": durum_mesaj,
+                    "son_kontrol": zaman_etiketi
+                }
+            _mark_error_entries(kalan_kodlar, sonuclar_fiyat, sonuclar_degisim, detaylar, zaman_etiketi)
+            herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
+            return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok), hata_bilgisi
+
+        with STATE_LOCK:
+            TEFAS_DURUM = {
+                "aktif": True,
+                "mesaj": "TEFAS API aktif ve veri akışı sorunsuz.",
+                "son_kontrol": zaman_etiketi
+            }
+
         for kod in kalan_kodlar:
-            sonuclar_fiyat[kod] = "HATA"
-            sonuclar_degisim[kod] = "HATA"
+            sonuclar_fiyat[kod] = "KOD YOK"
+            sonuclar_degisim[kod] = "KOD YOK"
             detaylar[kod] = {
                 "fiyat": None,
                 "degisim": None,
-                "durum": "TEFAS_HATA",
-                "kaynak": "HATA",
+                "durum": "KOD_YOK",
+                "kaynak": "BULUNAMADI",
                 "kalan_sn": 0,
                 "cekim_zamani": zaman_etiketi,
                 "bulten_tarihi": "-"
             }
-        herhangi_ok = any(d.get("durum") == "OK" for d in detaylar.values())
-        return sonuclar_fiyat, sonuclar_degisim, detaylar, (not herhangi_ok)
 
-    TEFAS_DURUM = {
-        "aktif": True,
-        "mesaj": "TEFAS API aktif ve veri akışı sorunsuz.",
-        "son_kontrol": zaman_etiketi
-    }
-
-    for kod in kalan_kodlar:
-        sonuclar_fiyat[kod] = "KOD YOK"
-        sonuclar_degisim[kod] = "KOD YOK"
-        detaylar[kod] = {
-            "fiyat": None,
-            "degisim": None,
-            "durum": "KOD_YOK",
-            "kaynak": "BULUNAMADI",
-            "kalan_sn": 0,
-            "cekim_zamani": zaman_etiketi,
-            "bulten_tarihi": "-"
-        }
-
-    return sonuclar_fiyat, sonuclar_degisim, detaylar, False
+        return sonuclar_fiyat, sonuclar_degisim, detaylar, False, None
+    finally:
+        FETCH_LOCK.release()
 
 
 # ============================================================
@@ -334,12 +513,13 @@ def get_toplu_fiyat():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    fiyatlar, _, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
+    fiyatlar, _, detaylar, tam_kesinti, hata_bilgisi = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
     if tam_kesinti:
-        log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor."}), 503
+        log_detay = f"Bekleme ({hata_bilgisi['retry_after']}s)" if hata_bilgisi else "TEFAS Kesinti"
+        log_ekle(istemci_turu(request), "/toplu_fiyat (" + ",".join(kod_listesi) + ")", log_detay, sure_ms, "Hata (503)")
+        return _error_503_response(hata_bilgisi)
 
     kaynak_etiket = (
         "Zorla Canlı"
@@ -369,12 +549,13 @@ def get_toplu_degisim():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek istekte en fazla {MAX_FUNDS_PER_REQUEST} fon kodu sorgulanabilir."}), 400
 
-    _, degisimler, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
+    _, degisimler, detaylar, tam_kesinti, hata_bilgisi = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = (time.time() - t0) * 1000
 
     if tam_kesinti:
-        log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", "TEFAS Kesinti", sure_ms, "Hata (503)")
-        return jsonify({"error": "TEFAS servisine şu an ulaşılamıyor."}), 503
+        log_detay = f"Bekleme ({hata_bilgisi['retry_after']}s)" if hata_bilgisi else "TEFAS Kesinti"
+        log_ekle(istemci_turu(request), "/toplu_degisim (" + ",".join(kod_listesi) + ")", log_detay, sure_ms, "Hata (503)")
+        return _error_503_response(hata_bilgisi)
 
     kaynak_etiket = (
         "Zorla Canlı"
@@ -406,22 +587,27 @@ def api_panel_test():
     if len(kod_listesi) > MAX_FUNDS_PER_REQUEST:
         return jsonify({"error": f"Tek seferde en fazla {MAX_FUNDS_PER_REQUEST} fon kodu test edilebilir."}), 400
 
-    _, _, detaylar, tam_kesinti = get_pytefas_data(kod_listesi, force_refresh=force)
+    _, _, detaylar, tam_kesinti, hata_bilgisi = get_pytefas_data(kod_listesi, force_refresh=force)
     sure_ms = round((time.time() - t0) * 1000, 1)
 
     if tam_kesinti:
-        durum = "TEFAS Yanıt Yok (503)"
+        durum = f"Bekleme ({hata_bilgisi['retry_after']}s)" if hata_bilgisi else "TEFAS Yanıt Yok (503)"
     elif any(d.get("durum") == "OK" for d in detaylar.values()):
         durum = "Başarılı"
     else:
         durum = "Kod Bulunamadı"
 
     log_ekle("Web Panel", "Test (" + ",".join(kod_listesi) + ")", "Zorla Yenile" if force else "Akıllı Sorgu", sure_ms, durum)
+    with STATE_LOCK:
+        tefas_durum_kopya = dict(TEFAS_DURUM)
+
     return jsonify({
         "sonuclar": detaylar,
         "sure_ms": sure_ms,
-        "tefas_durum": TEFAS_DURUM,
-        "tefas_hatasi": tam_kesinti
+        "tefas_durum": tefas_durum_kopya,
+        "tefas_hatasi": tam_kesinti,
+        "retry_after": hata_bilgisi["retry_after"] if hata_bilgisi else 0,
+        "hata_mesaj": hata_bilgisi["mesaj"] if hata_bilgisi else ""
     })
 
 
@@ -433,28 +619,36 @@ def api_sistem_durumu():
         return jsonify({"error": "Yetkisiz erişim."}), 403
 
     simdi = time.time()
-    aktif_cache = {k: v for k, v in FUND_CACHE.items() if simdi - v["ts"] < CACHE_SURESI}
-    FUND_CACHE.clear()
-    FUND_CACHE.update(aktif_cache)
+    with STATE_LOCK:
+        silinecekler = [k for k, v in FUND_CACHE.items() if simdi - v["ts"] >= CACHE_SURESI]
+        for k in silinecekler:
+            del FUND_CACHE[k]
+        tefas_aktif_none = TEFAS_DURUM["aktif"] is None
 
-    if TEFAS_DURUM["aktif"] is None:
+    if tefas_aktif_none:
         test_kodu = DEFAULT_FUNDS[0] if DEFAULT_FUNDS else "AFT"
         get_pytefas_data([test_kodu], force_refresh=False)
 
-    en_yakin_bitis = 0
-    if FUND_CACHE:
-        en_yakin_bitis = max(0, int(min(CACHE_SURESI - (simdi - v["ts"]) for v in FUND_CACHE.values())))
+    simdi = time.time()
+    with STATE_LOCK:
+        cache_kodlar = list(FUND_CACHE.keys())
+        cache_adet = len(cache_kodlar)
+        en_yakin_bitis = 0
+        if FUND_CACHE:
+            en_yakin_bitis = max(0, int(min(CACHE_SURESI - (simdi - v["ts"]) for v in FUND_CACHE.values())))
+        tefas_durum_kopya = dict(TEFAS_DURUM)
+        loglar_kopya = list(ISLEM_LOGLARI)
 
     resp = jsonify({
         "uptime_sn": int(simdi - BASLANGIC_ZAMANI),
         "ram_mb": get_ram_mb(),
-        "cache_adet": len(FUND_CACHE),
-        "cache_kodlar": list(FUND_CACHE.keys()),
+        "cache_adet": cache_adet,
+        "cache_kodlar": cache_kodlar,
         "cache_kalan_sn": en_yakin_bitis,
         "cache_ttl": CACHE_SURESI,
         "admin_required": bool(ADMIN_TOKEN),
-        "tefas_durum": TEFAS_DURUM,
-        "loglar": list(ISLEM_LOGLARI),
+        "tefas_durum": tefas_durum_kopya,
+        "loglar": loglar_kopya,
         "sunucu_saati": simdi_str()
     })
     resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
@@ -469,8 +663,9 @@ def api_cache_temizle():
         log_ekle("Web Panel", "Cache Temizle", "Yetkisiz Deneme", 0.5, "Reddedildi")
         return jsonify({"ok": False, "mesaj": "Geçersiz yönetici şifresi!"}), 403
 
-    adet = len(FUND_CACHE)
-    FUND_CACHE.clear()
+    with STATE_LOCK:
+        adet = len(FUND_CACHE)
+        FUND_CACHE.clear()
     gc.collect()
     log_ekle("Web Panel", "Cache Temizle", str(adet) + " fon silindi", 0.5, "Temizlendi")
     return jsonify({"ok": True, "silinen": adet, "cache_adet": 0})
@@ -1019,7 +1214,12 @@ HTML_PANEL = r"""<!DOCTYPE html>
       var geriWrap = document.getElementById('metaGeriSayimWrap');
 
       if (tamHata) {
-        kaynakEl.innerHTML = '<span class="badge err">TEFAS Yanıt Vermedi (Bakım / Hata)</span>';
+        var errText = data.hata_mesaj
+          ? data.hata_mesaj
+          : ((data.retry_after && data.retry_after > 0)
+            ? ('TEFAS Bekleme (' + data.retry_after + ' sn)')
+            : 'TEFAS Yanıt Vermedi (Bakım / Hata)');
+        kaynakEl.innerHTML = '<span class="badge err">' + escapeHtml(errText) + '</span>';
         geriWrap.style.display = 'none';
         aktifGeriSayimSn = 0;
       } else if (hepsiCache) {
