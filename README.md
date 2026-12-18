@@ -1,6 +1,6 @@
-# TEFAS Sheets Bridge & Portföy Yönetim Sistemi (PYS) — `v7.1.1`
+# TEFAS Sheets Bridge & Portföy Yönetim Sistemi (PYS) — `v7.1.2`
 
-[![Version](https://img.shields.io/badge/version-v7.1.1-blue)](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge/releases)
+[![Version](https://img.shields.io/badge/version-v7.1.2-blue)](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge/releases)
 [![Data Source: pytefas](https://img.shields.io/badge/data%20source-pytefas-009688?logo=python&logoColor=white)](https://github.com/mirzazad/pytefas)
 [![Python](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-orange)](LICENSE)
@@ -49,9 +49,10 @@
 ```
 
 ### Temel Tasarım Prensipleri
-* **Çift Katmanlı Dayanıklılık (Kalkan Cache):** Sunucu tarafında bellek içi önbellek, Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve **6 saatlik (`21.600 sn`) fon bazlı yedek önbellek** bulunur. Yedekten kurtarılan eski fiyatlar asla taze önbelleğe yazılmaz ve `VERI_ZAMANI` / `VERI_YASI` formüllerinde `(Yedek)` etiketiyle açıkça belirtilir.
-* **Soğuk Başlangıç ve 30 Saniye Limit Bütçesi:** İlk ağ denemesi Render ücretsiz katman uyanış süresi için `12 sn`, sonraki denemeler `4.5 sn` ile sınırlandırılmıştır; toplam yürütme `20 sn` bütçesini aşmadan yedek önbelleğe düşer.
-* **Esnek Aralık Desteği (`2B / Yatay / Dikey`):** Fon kodları ister `B1:E1` gibi yatay, ister `A2:A10` gibi dikey aralıkta tutulsun; hücre düzenini bozmadan toplu sonuç döndürür.
+- **Çift Katmanlı Dayanıklılık (Kalkan Cache):** Sunucu tarafında bellek içi önbellek, Google Apps Script tarafında ise **15 dakikalık taze önbellek** ve **6 saatlik (`21.600 sn`) fon bazlı yedek önbellek** bulunur. Yedekten kurtarılan eski fiyatlar asla taze önbelleğe yazılmaz ve `VERI_ZAMANI` / `VERI_YASI` formüllerinde `(Yedek)` etiketiyle açıkça belirtilir.
+- **Soğuk Başlangıç ve 30 Saniye Limit Bütçesi:** İlk ağ denemesi Render ücretsiz katman uyanış süresi için `12 sn`, sonraki denemeler `4.5 sn` ile sınırlandırılmıştır; toplam yürütme `20 sn` bütçesini aşmadan yedek önbelleğe düşer.
+- **Esnek Aralık Desteği (`2B / Yatay / Dikey`):** Fon kodları ister `B1:E1` gibi yatay, ister `A2:A10` gibi dikey aralıkta tutulsun; hücre düzenini bozmadan toplu sonuç döndürür.
+- **Tek Tip Saat Dilimi (`GMT+3`):** Tarih/saat biçimlendirme, günlük/aylık kayıt ve otomatik tetikleyici uyku saatleri (`02:00–08:00`) merkezi `CONFIG.TIMEZONE` ayarı üzerinden yürütülür.
 
 ---
 
@@ -81,14 +82,15 @@ tefas-sheets-bridge/
 1. **API Sunucusunu Başlatın:** Sayfanın üstündeki **Deploy to Render** butonunu kullanın veya depoyu GitHub hesabınıza **Fork** edip [Render](https://render.com/) üzerinde ücretsiz bir **Web Service** açarak dağıtın *(detaylar aşağıda [Seçenek A](#seçenek-a-render-önerilen-ücretsiz-bulut) adımında)*.
 2. **Hazır E-Tablo Şablonunu Kopyalayın:**
    👉 **[Google E-Tablo Şablonunu Kopyala (Make a Copy)](https://docs.google.com/spreadsheets/d/1C_ncQ3jX0vyX1AjQeAC0JTJuCT4a6Xe8QDagC3TXJLg/copy)**
-3. **API Bilgilerini Bağlayın:** Kopyaladığınız tabloda **Uzantılar > Apps Script** menüsünü açın, en üstteki `CONFIG` bölümüne kendi sunucu adresinizi ve şifrenizi girip kaydedin:
+3. **API Bilgilerini Bağlayın:** Kopyaladığınız tabloda **Uzantılar > Apps Script** menüsünü açın, en üstteki `CONFIG` bölümüne kendi sunucu adresinizi yazıp kaydedin:
    ```javascript
    var CONFIG = {
-     API_URL: "https://SIZIN-SERVIS-ADINIZ.onrender.com",
-     API_KEY: "BELIRLEDIGINIZ_ADMIN_TOKEN",
+     API_URL: "[https://SIZIN-SERVIS-ADINIZ.onrender.com](https://SIZIN-SERVIS-ADINIZ.onrender.com)",
+     API_KEY: "", // Önerilen: Script Properties ("API_KEY") kullanın
      ...
    };
    ```
+   Ardından **Proje Ayarları > Komut Dosyası Özellikleri (Script Properties)** bölümüne `API_KEY` adıyla Render'daki `ADMIN_TOKEN` değerinizi ekleyin *(boş bırakılırsa yedek olarak `CONFIG.API_KEY` okunur)*.
 4. **Sayfayı Yenileyin:** E-Tablo sekmesini yenilediğinizde üst menüde **📊 Portföy Yöneticisi** menüsü görünecek ve örnek fonların fiyatları otomatik çekilecektir.
 
 ---
@@ -97,16 +99,16 @@ tefas-sheets-bridge/
 
 ### Seçenek A: Render (Önerilen Ücretsiz Bulut)
 1. Sayfanın üstündeki **Deploy to Render** butonuna tıklayın veya repoyu kendi GitHub hesabınıza **Fork** edip Render panelinden **New + > Web Service** seçerek bağlayın:
-   * **Runtime:** `Python 3`
-   * **Build Command:** `pip install -r requirements.txt`
-   * **Start Command:** `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app`
+   - **Runtime:** `Python 3`
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app`
    > **Not:** Önbellek ve istek sınırı sayaçları bellek içinde tutulduğundan `--workers 1` kullanın. Birden fazla worker her biri için ayrı önbellek ve ayrı sayaç demektir. Depodaki `render.yaml` bu ayarlarla hazırdır.
 2. **Environment Variables** sekmesine `ADMIN_TOKEN` değişkenini ekleyin ve güçlü bir parola tanımlayın.
 3. Dağıtım tamamlandığında verilen `https://....onrender.com` adresini Google Sheets Apps Script içindeki `CONFIG.API_URL` alanına yapıştırın.
 
 ### Seçenek B: Yerel Bilgisayar (Windows / Linux / macOS)
 ```bash
-git clone https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git
+git clone [https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git](https://github.com/haktanerenkocan-ai/tefas-sheets-bridge.git)
 cd tefas-sheets-bridge
 
 python -m venv .venv
@@ -136,8 +138,8 @@ docker run -d --name tefas-bridge --restart unless-stopped -p 8000:8000 -e ADMIN
 ```
 
 ### Seçenek D: VPS (Ubuntu/Debian + systemd) veya Railway / Fly.io
-* **Railway / Fly.io / Koyeb:** GitHub reponuzu bağlayın, başlatma komutu olarak `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app` girin ve `ADMIN_TOKEN` ortam değişkenini tanımlayın.
-* **Linux VPS (`systemd`):** Gunicorn servisini `127.0.0.1:8000` üzerinde başlatıp Nginx veya Caddy ile SSL (HTTPS) ters vekili tanımlayın.
+- **Railway / Fly.io / Koyeb:** GitHub reponuzu bağlayın, başlatma komutu olarak `gunicorn --workers 1 --threads 4 --timeout 120 --bind 0.0.0.0:$PORT app:app` girin ve `ADMIN_TOKEN` ortam değişkenini tanımlayın.
+- **Linux VPS (`systemd`):** Gunicorn servisini `127.0.0.1:8000` üzerinde başlatıp Nginx veya Caddy ile SSL (HTTPS) ters vekili tanımlayın.
 
 ---
 
@@ -160,9 +162,9 @@ docker run -d --name tefas-bridge --restart unless-stopped -p 8000:8000 -e ADMIN
 ## Web Kontrol Paneli ve Canlı Teşhis
 
 Sunucu kök adresine (`https://SIZIN-SERVIS-ADINIZ.onrender.com/`) tarayıcıdan girdiğinizde yerleşik **Web Kontrol Paneli** açılır:
-* **Sistem Telemetrisi:** Sunucunun anlık bellek (RAM) tüketimini, kesintisiz çalışma süresini (uptime) ve bellek içi önbellekteki kayıt sayısını gösterir.
-* **Canlı Log Akışı:** Son API isteklerini, önbellek isabetlerini ve TEFAS bağlantı durumunu izlemenizi sağlar.
-* **Canlı Fon Test Laboratuvarı:** `ADMIN_TOKEN` anahtarınızı girerek herhangi bir fon kodunu (`GTL`, `KZL`, `AFT` vb.) doğrudan tarayıcıdan test edebilirsiniz.
+- **Sistem Telemetrisi:** Sunucunun anlık bellek (RAM) tüketimini, kesintisiz çalışma süresini (uptime) ve bellek içi önbellekteki kayıt sayısını gösterir.
+- **Canlı Log Akışı:** Son API isteklerini, önbellek isabetlerini ve TEFAS bağlantı durumunu izlemenizi sağlar.
+- **Canlı Fon Test Laboratuvarı:** `ADMIN_TOKEN` anahtarınızı girerek herhangi bir fon kodunu (`GTL`, `KZL`, `AFT` vb.) doğrudan tarayıcıdan test edebilirsiniz.
 
 ---
 
@@ -171,24 +173,24 @@ Sunucu kök adresine (`https://SIZIN-SERVIS-ADINIZ.onrender.com/`) tarayıcıdan
 ### `DATA` Sekmesi Sütun Düzeni ve Veri Doğrulama Önerisi
 | Sütun | Başlık | Açıklama |
 | :--- | :--- | :--- |
-| `A` | `TARİH` | İşlem tarihi (`GG.AA.YYYY`) |
+| `A` | `TARİH` | İşlem tarihi (`GG.AA.YYYY`; 2 haneli yıl girişleri de desteklenir, ör. `18.12.26` → `2026`, `70` altı `20xx` / `70–99` arası `19xx`) |
 | `B` | `FON KODU` | 3 harfli TEFAS fon kodu (`GTL`, `KZL`, `AFT` vb.) |
-| `C` | `İŞLEM TÜRÜ` | İzin verilen değerler: `Alış`, `Satış`, `Temettü`, `Kupon`, `Bedelsiz`, `Tasfiye` *(Veri > Veri Doğrulama ile açılır liste yapmanız önerilir)* |
+| `C` | `İŞLEM TÜRÜ` | İzin verilen değerler: `Alış` (`Alım`), `Satış` (`Satım`), `Temettü`, `Kupon`, `Bedelsiz`, `Tasfiye` *(Veri > Veri Doğrulama ile açılır liste yapmanız önerilir)* |
 | `D` | `ADET` | Pay / lot miktarı |
 | `E` | `BİRİM FİYAT` | İşlem birim fiyatı |
-| `F` | `TUTAR` | Net işlem tutarı (`=D2*E2` formülleri arşivleme sırasında korunur) |
+| `F` | `TUTAR` | Net işlem tutarı (arşivlenen satırlar `BITEN_ISLEMLER` sekmesine **değer olarak** sabitlenir; `DATA` içinde kalan aktif satırların formülleri korunur) |
 | `G` | `KATEGORİ` | `onEdit` ile otomatik doldurulan fon kategorisi |
 | `H` | `STOPAJ` | Satış anında kesilen stopaj vergisi (bilgi/raporlama amaçlı) |
-| `I` | `MANUEL` | İstisnai tasfiye nakit ödemeleri |
+| `I` | `MANUEL` | İstisnai tasfiye nakit ödemeleri (`C` boş bırakılıp `MANUEL > 0` girilirse fon `ANA_SAYFA` üst satırından kaldırıldığında arşivlenir; `Satış` satırlarında da kullanılabilir) |
 
 ### İsteğe Bağlı Google Drive Yedekleme İzni
-Temel `apps_script.js` dosyası gizlilik gereği yalnızca aktif E-Tablo ve harici API erişimi izinlerini ister; tam Google Drive izni talep etmez. Haftalık otomatik yedekleme kullanmak isterseniz Apps Script projenize depodaki **`opsiyonel_drive_yedek.gs`** dosyasını ekleyip `otomatikYedekAlVeTemizle` fonksiyonu için haftalık tetikleyici kurabilirsiniz.
+Temel `apps_script.js` dosyası gizlilik gereği yalnızca aktif E-Tablo ve harici API erişimi izinlerini ister; tam Google Drive izni talep etmez. Haftalık otomatik yedekleme kullanmak isterseniz Apps Script projenize depodaki **`opsiyonel_drive_yedek.gs`** dosyasını ekleyip `otomatikYedekAlVeTemizle` fonksiyonu için haftalık tetikleyici kurabilirsiniz. Modül; klasör adı (`BACKUP_FOLDER_NAME`), saklama süresi (`BACKUP_RETENTION_DAYS`), saat dilimi (`TIMEZONE`) ve bildirim başlığını (`MENU_NAME`) doğrudan ana `CONFIG` nesnesinden okur *(tanımlı değilse varsayılan değerlere düşer)*, `LockService` ile çakışmaları önler ve yalnızca `" - Yedek ("` ad kalıbındaki süresi dolmuş yedek kopyalarını çöp kutusuna taşır.
 
 ### Önerilen Zamanlayıcılar (Apps Script Triggers)
 | Fonksiyon | Tetikleyici Türü | Önerilen Sıklık | Görevi |
 | :--- | :--- | :--- | :--- |
-| `apiUyandir` | Zamana dayalı | Her 10 veya 15 dakikada bir | Render ücretsiz katman servisinin uyku moduna geçmesini önler (soğuk başlangıcı engeller). |
-| `otomatikYenile` | Zamana dayalı | Saatlik | `ANA_SAYFA!Y1` hücresini güncelleyerek canlı fiyatları yeniler. |
+| `apiUyandir` | Zamana dayalı | Her 10 veya 15 dakikada bir | Render ücretsiz katman servisinin uyku moduna geçmesini önler (`02:00–08:00` `GMT+3` uyku saatlerinde pas geçilir). |
+| `otomatikYenile` | Zamana dayalı | Saatlik | `ANA_SAYFA!Y1` hücresini güncelleyerek canlı fiyatları yeniler (`02:00–08:00` `GMT+3` uyku saatlerinde pas geçilir). |
 | `gunlukKayit` | Zamana dayalı | Günlük (`18:00 - 19:00`) | Gün sonu brüt/net varlık ve USD karşılığını `ARSIV` sekmesine kaydeder. |
 | `otomatikYedekAlVeTemizle` | Zamana dayalı | Haftalık *(Opsiyonel)* | `opsiyonel_drive_yedek.gs` eklendiyse `PYS Yedek Arşivi` klasörüne yedek alır. |
 
@@ -200,15 +202,15 @@ Temel `apps_script.js` dosyası gizlilik gereği yalnızca aktif E-Tablo ve hari
 | Formül | Açıklama ve Örnek |
 | :--- | :--- |
 | `=FON_TOPLU_CEK(aralik; tip; yenile)` | Belirtilen aralıktaki tüm fonların son birim fiyatını (`"fiyat"`) veya günlük yüzde değişimini (`"degisim"`) tek HTTP isteğiyle çeker.<br>**Örnek:** `=FON_TOPLU_CEK(B1:E1; "fiyat"; $Y$1)` |
-| `=VERI_ZAMANI(aralik; yenile)` | Aralıktaki **en eski** fon verisinin çekilme zamanını (`gg.aa.yyyy ss:dd`) döndürür; yedek önbellekten gelen veri varsa `(Yedek)` etiketi ekler.<br>**Örnek:** `=VERI_ZAMANI(B1:E1; $Y$1)` |
+| `=VERI_ZAMANI(aralik; yenile)` | Aralıktaki **en eski** fon verisinin çekilme zamanını (`CONFIG.TIMEZONE` / `GMT+3`, `gg.aa.yyyy ss:dd`) döndürür; yedek önbellekten gelen veri varsa `(Yedek)` etiketi ekler.<br>**Örnek:** `=VERI_ZAMANI(B1:E1; $Y$1)` |
 | `=VERI_YASI(aralik; yenile)` | En eski verinin ne kadar süre önce güncellendiğini gösterir (`12 dk önce` veya `3 sa 10 dk önce (Yedek)`).<br>**Örnek:** `=VERI_YASI(B1:E1; $Y$1)` |
-| `=FIFO_MALIYET(kod; data; biten)` | FIFO kuralına göre elde kalan lotların ağırlıklı ortalama maliyetini hesaplar. Nakit temettü davranışını `CONFIG.TEMETTU_MALIYET_DUSUR` (`true`/`false`) ile değiştirebilirsiniz. |
+| `=FIFO_MALIYET(kod; data; biten)` | FIFO kuralına göre elde kalan lotların ağırlıklı ortalama maliyetini hesaplar (2 haneli yıl tarihlerini de destekler). Nakit temettü davranışını `CONFIG.TEMETTU_MALIYET_DUSUR` (`true`/`false`) ile değiştirebilirsiniz. |
 
 ### Üst Menü Araçları (`📊 Portföy Yöneticisi`)
-* **🔄 Fiyatları Yenile (Canlı):** Önbelleği atlayarak (`FORCE_`) TEFAS'tan anlık veri çekimini tetikler.
-* **⚡ Sunucuyu Uyandır:** Sunucu bağlantısını elle test eder.
-* **🧹 Bitenleri Arşivle:** Kapanmış pozisyonları `BITEN_ISLEMLER` sekmesine yazar, yazımı doğrular ve yalnızca taşınan satırları alttan üste silerek aktif satırların formüllerini korur.
-* **📈 Günlük Kayıt Al & 📆 Aylık Performans Mühürle:** Günlük ve aylık kayıtları mükerrer satır oluşturmadan `ARSIV` sekmesine işler.
+- **🔄 Fiyatları Yenile (Canlı):** Önbelleği atlayarak (`FORCE_`) TEFAS'tan anlık veri çekimini tetikler.
+- **⚡ Sunucuyu Uyandır:** Sunucu bağlantısını elle test eder.
+- **🧹 Bitenleri Arşivle:** Kapanmış pozisyonları `BITEN_ISLEMLER` sekmesine kırık satır referansı oluşmaması için **değer olarak** yazar, yazımı doğrular ve yalnızca taşınan satırları alttan üste silerek `DATA` içindeki aktif satırların formüllerini korur. Tanınmayan işlem türü veya türü boş bırakılmış ancak adet/tutar girilmiş (`MANUEL` boş) bir satır varsa güvenlik için işlemi durdurur.
+- **📈 Günlük Kayıt Al & 📆 Aylık Performans Mühürle:** Günlük ve aylık kayıtları `GMT+3` saat dilimiyle ve mükerrer satır oluşturmadan `ARSIV` sekmesine işler.
 
 ---
 
@@ -228,7 +230,7 @@ Kimlik doğrulama aktifken (`ADMIN_TOKEN` doluysa) veri ve yönetim uç noktalar
 
 ```bash
 curl -H "X-Api-Key: GIZLI_ANAHTAR" \
-  "https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT"
+  "[https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT](https://SIZIN-SERVIS-ADINIZ.onrender.com/toplu_fiyat?kodlar=GTL,KZL,AFT)"
 ```
 
 ---
@@ -237,30 +239,36 @@ curl -H "X-Api-Key: GIZLI_ANAHTAR" \
 
 1. **Gerçekleşen Satışlar:** Satış satırında `TUTAR` (`F`) alanına hesabınıza **net yatan tutarı**, `STOPAJ` (`H`) alanına kesilen vergi tutarını girin (bilgi amaçlıdır, kârdan ikinci kez düşülmez).
 2. **Nakit Temettü / Kupon:** Varsayılan ayarda (`TEMETTU_MALIYET_DUSUR: true`) nakit temettüler kalan lotların birim maliyetini düşürür; birim maliyeti değiştirmemesini isterseniz `CONFIG` içinden `false` yapabilirsiniz.
-3. **İstisnai Fon Tasfiyesi:** `ADET` ve `FİYAT` alanlarını boş bırakıp tahsil edilen nakit tutarı `MANUEL` (`I`) alanına girin. Tasfiye bittiğinde fon kodunu `ANA_SAYFA` üst satırından kaldırıp **🧹 Bitenleri Arşivle** çalıştırın.
+3. **İstisnai Fon Tasfiyesi:**
+   - **Manuel işaretleme:** `İŞLEM TÜRÜ` (`C`), `ADET` ve `FİYAT` alanlarını boş bırakıp tahsil edilen nakit tutarı `MANUEL` (`I`) alanına girin. Tasfiye bittiğinde fon kodunu `ANA_SAYFA` üst satırından kaldırıp **🧹 Bitenleri Arşivle** çalıştırın.
+   - **Açık `Tasfiye` türü:** `C` sütununa doğrudan `Tasfiye` yazıldığında fon, `ANA_SAYFA` üst satırından kaldırılmayı beklemeden arşivlenir (`ADET` boş/0 ise FIFO stoku sıfırlanır; kısmi düşüşlerde `Tasfiye` yerine `Satış` kullanın).
+   - **Not:** `C` sütunu ile `MANUEL` sütunu boş bırakılıp yalnızca `ADET` veya `TUTAR` girilmiş satırlar artık tasfiye sayılmaz; güvenlik için arşivleme durdurularak uyarı verilir.
 
 ---
 
 ## Periyodik Tablo Bakım Takvimi
 
-* **Her Ayın 1'inde:** `PORTFÖY_DETAY` sağ üst tablosunda (`AC2`, `AE2:AE6`, `AF2`) önceki ayın kapanış değerlerini **Değer Olarak (`Ctrl+Shift+V`)** yeni aya devredin.
-* **Her Ayın 3'ünde:** `ANA_SAYFA!B27:C27` hücrelerine güncel TÜİK ve ENAG aylık enflasyon oranlarını girin.
-* **Ay Sonu Kapanışta:** Menüden **📆 Aylık Performans Mühürle** çalıştırın.
-* **Yılbaşı Devrinde (1 Ocak):** `PORTFÖY_DETAY!B2:B6` kategori milatlarını ve `ANA_SAYFA!G16` / `AB2` yılbaşı sermaye değerlerini güncelleyip en son `ANA_SAYFA!AB1` tarihini yeni yıla çevirin.
+- **Her Ayın 1'inde:** `PORTFÖY_DETAY` sağ üst tablosunda (`AC2`, `AE2:AE6`, `AF2`) önceki ayın kapanış değerlerini **Değer Olarak (`Ctrl+Shift+V`)** yeni aya devredin.
+- **Her Ayın 3'ünde:** `ANA_SAYFA!B27:C27` hücrelerine güncel TÜİK ve ENAG aylık enflasyon oranlarını girin.
+- **Ay Sonu Kapanışta:** Menüden **📆 Aylık Performans Mühürle** çalıştırın.
+- **Yılbaşı Devrinde (1 Ocak):** `PORTFÖY_DETAY!B2:B6` kategori milatlarını ve `ANA_SAYFA!G16` / `AB2` yılbaşı sermaye değerlerini güncelleyip en son `ANA_SAYFA!AB1` tarihini yeni yıla çevirin.
 
 ---
 
 ## Sorun Giderme ve Sıkça Sorulan Sorular (SSS)
 
-* **Hücrede `#ERROR! Geçersiz işlem türü` yazıyor:** `DATA!C:C` sütununda izin verilen türler (`Alış`, `Satış`, `Temettü`, `Kupon`, `Bedelsiz`, `Tasfiye`) dışında bir ifade yazılmıştır.
-* **Hücrede `YETKİSİZ (403)` yazıyor:** Render'daki `ADMIN_TOKEN` ile Apps Script'teki `CONFIG.API_KEY` uyuşmuyor.
-* **İlk açılışta zaman aşımı veya `(Yedek)` etiketi görünüyor:** Render ücretsiz servisi uykudan uyanıyor olabilir. `apiUyandir` tetikleyicisini 10–15 dakikada bir çalışacak şekilde kurun.
+- **Hücrede `#ERROR! Geçersiz işlem türü` yazıyor:** `DATA!C:C` sütununda izin verilen türler (`Alış`, `Alım`, `Satış`, `Satım`, `Temettü`, `Kupon`, `Bedelsiz`, `Tasfiye`) dışında bir ifade yazılmıştır.
+- **Arşivlemede "işlem türü boş bırakılmış ancak adet/tutar girilmiş" uyarısı çıkıyor:** İlgili satırda `DATA!C` ve `MANUEL` (`I`) boşken `ADET` veya `TUTAR` doludur. Uygun işlem türünü seçin (ör. `Alış`, `Satış`, `Tasfiye`) veya manuel tasfiye tutarını `I` sütununa taşıyın.
+- **Hücrede `YETKİSİZ (403)` yazıyor:** Render'daki `ADMIN_TOKEN` ile Apps Script'teki `API_KEY` (Script Properties veya yedek olarak `CONFIG.API_KEY`) uyuşmuyor.
+- **İlk açılışta zaman aşımı veya `(Yedek)` etiketi görünüyor:** Render ücretsiz servisi uykudan uyanıyor olabilir. `apiUyandir` tetikleyicisini 10–15 dakikada bir çalışacak şekilde kurun.
 
 ---
 
 ## Teşekkürler, Güvenlik ve Lisans
 
-* **Veri Sağlayıcı Kütüphane:** Bu projenin TEFAS veri çekme katmanı, açık kaynaklı **[pytefas](https://github.com/mirzazad/pytefas)** kütüphanesi üzerine inşa edilmiştir. Katkılarından dolayı `pytefas` geliştiricilerine teşekkür ederiz.
-* **Geliştirme Şeffaflığı:** Bu yazılımın mimari tasarımı, hata ayıklama süreçleri ve dokümantasyonu yapay zeka araçlarından destek alınarak geliştirilmiştir.
-* **Gizlilik:** Kişisel portföy verileriniz yalnızca kendi Google Drive hesabınızdaki E-Tablo içinde tutulur; API sunucusu hiçbir kullanıcı işlemi veya bakiye verisi kaydetmez.
-* **Lisans:** Bu yazılım **GNU Affero General Public License v3.0 (`AGPL-3.0`)** ile lisanslanmıştır.
+- **Veri Sağlayıcı Kütüphane:** Bu projenin TEFAS veri çekme katmanı, açık kaynaklı **[pytefas](https://github.com/mirzazad/pytefas)** kütüphanesi üzerine inşa edilmiştir. Katkılarından dolayı `pytefas` geliştiricilerine teşekkür ederiz.
+- **Geliştirme Şeffaflığı:** Bu yazılımın mimari tasarımı, hata ayıklama süreçleri ve dokümantasyonu yapay zeka araçlarından destek alınarak geliştirilmiştir.
+- **Güvenlik:** Güvenlik açığı bildirimleri için [SECURITY.md](SECURITY.md) dosyasını inceleyin.
+- **Gizlilik:** Kişisel portföy verileriniz yalnızca kendi Google Drive hesabınızdaki E-Tablo içinde tutulur; API sunucusu hiçbir kullanıcı işlemi veya bakiye verisi kaydetmez.
+
+**Lisans:** Bu yazılım **GNU Affero General Public License v3.0 (`AGPL-3.0`)** ile lisanslanmıştır.
