@@ -1,11 +1,14 @@
 /**
- * TEFAS Sheets Bridge & Portföy Yönetim Motoru (v7.1.1)
+ * TEFAS Sheets Bridge & Portföy Yönetim Motoru (v7.1.2)
  * Geliştirici: Haktan Eren Koçan (haktanerenkocan@gmail.com)
  * Lisans: GNU Affero General Public License v3.0 (AGPL-3.0)
  *
  * Kurulum Notu:
- * - Kendi kişisel tablonuzda CONFIG.API_URL ve CONFIG.API_KEY alanlarını doldurun.
- * - Açık kaynak şablon paylaşımında bu iki alanı varsayılan/boş bırakın.
+ * - Kendi kişisel tablonuzda CONFIG.API_URL alanını doldurun.
+ * - API anahtarınızı kod yerine Apps Script -> Proje Ayarları -> Komut Dosyası
+ *   Özellikleri (Script Properties) bölümüne "API_KEY" adıyla eklemeniz önerilir
+ *   (boş bırakılırsa CONFIG.API_KEY kullanılır).
+ * - Açık kaynak şablon paylaşımında bu alanları varsayılan/boş bırakın.
  */
 
 /* ============================================================
@@ -14,7 +17,7 @@
 var CONFIG = {
   // 1. API & GÜVENLİK AYARLARI
   API_URL: "https://SİZİN-RENDER-ADINIZ.onrender.com/",
-  API_KEY: "",                   // Render'da ADMIN_TOKEN olarak belirlediğin şifreyi buraya yaz
+  API_KEY: "",                   // Tercihen Script Properties ("API_KEY") kullanın; yedek olarak buraya yazılabilir
   MENU_NAME: "📊 Portföy Yöneticisi",
   REFRESH_CELL: "Y1",
 
@@ -28,6 +31,7 @@ var CONFIG = {
   BACKUP_CACHE_SEC: 21600,       // 6 saat fon bazlı kalkan önbellek (Google CacheService üst sınırı)
 
   // 3. MUHASEBE & OTOMASYON TERCİHLERİ
+  TIMEZONE: "GMT+3",             // Standart saat dilimi (Türkiye - UTC+3)
   TEMETTU_MALIYET_DUSUR: true,   // Nakit temettü/kupon ödemesi kalan lotların maliyetini düşürsün mü?
   LOG_LEVEL: 3,                  // 1: ERROR, 2: WARN, 3: INFO, 4: DEBUG
   SLEEP_START_HOUR: 2,           // Gece 02:00 - 08:00 arası otomatik tetikleyicileri duraklatır
@@ -61,10 +65,25 @@ var AYLAR_TR = [
   "Temmuz", "Ağustos", "Eylül", "Ekim", "Kasım", "Aralık"
 ];
 
+function getApiKey_() {
+  try {
+    var propKey = PropertiesService.getScriptProperties().getProperty("API_KEY");
+    if (propKey && String(propKey).trim() !== "") {
+      return String(propKey).trim();
+    }
+  } catch (err) {
+    LOG.warn("Script Properties okunamadı, CONFIG.API_KEY kullanılacak: " + err.message);
+  }
+  return (CONFIG.API_KEY && String(CONFIG.API_KEY).trim() !== "")
+    ? String(CONFIG.API_KEY).trim()
+    : "";
+}
+
 function getAuthHeaders() {
   var headers = {};
-  if (CONFIG.API_KEY && String(CONFIG.API_KEY).trim() !== "") {
-    headers["X-Api-Key"] = encodeURIComponent(String(CONFIG.API_KEY).trim());
+  var apiKey = getApiKey_();
+  if (apiKey !== "") {
+    headers["X-Api-Key"] = encodeURIComponent(apiKey);
   }
   return headers;
 }
@@ -179,15 +198,27 @@ function parseDateFlexible(d) {
   if (!d) return new Date(0);
   if (d instanceof Date && !isNaN(d.getTime())) return d;
   var s = String(d).trim();
-  var m = s.match(/^(\d{1,2})[\.\/](\d{1,2})[\.\/](\d{2,4})$/);
-  if (m) return new Date(Number(m[3]), Number(m[2]) - 1, Number(m[1]));
+  var m = s.match(/^(\d{1,2})[\.\/-](\d{1,2})[\.\/-](\d{2}|\d{4})$/);
+  if (m) {
+    var gun = Number(m[1]);
+    var ay = Number(m[2]);
+    var yil = Number(m[3]);
+    if (m[3].length === 2) {
+      yil = (yil >= 70) ? (1900 + yil) : (2000 + yil);
+    }
+    var dt = new Date(yil, ay - 1, gun);
+    if (dt.getFullYear() === yil && dt.getMonth() === (ay - 1) && dt.getDate() === gun) {
+      return dt;
+    }
+    return new Date(0);
+  }
   var parsed = new Date(s);
   return !isNaN(parsed.getTime()) ? parsed : new Date(0);
 }
 
 function formatEpochTr_(epochMs) {
   if (!epochMs || isNaN(epochMs)) return "";
-  return Utilities.formatDate(new Date(Number(epochMs)), "GMT+3", "dd.MM.yyyy HH:mm");
+  return Utilities.formatDate(new Date(Number(epochMs)), CONFIG.TIMEZONE || "GMT+3", "dd.MM.yyyy HH:mm");
 }
 
 function formatAgeTr_(diffMs) {
@@ -338,7 +369,7 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
           for (var m = 0; m < benzersizKodlar.length; m++) {
             var kodAdi = benzersizKodlar[m];
             var kurtarmaKey = "BACKUP_" + endpoint + "_" + kodAdi;
-            if (birlesikSonuc[kodAdi] === "HATA" && kurtarilanlar[kurtarmaKey] !== undefined) {
+            if (birlesikSonuc[kodAdi] === "HATA" && kurtarilanlar[kurtarmaKey] !== undefined && kurtarilanlar[kurtarmaKey] !== null) {
               birlesikSonuc[kodAdi] = Number(kurtarilanlar[kurtarmaKey]);
             }
           }
@@ -356,7 +387,7 @@ function FON_TOPLU_CEK(fonKodlariAraligi, tip, refresh) {
         LOG.info("API verisi alındı" + (yedekKullanildiMi ? " (kısmi yedek devrede)." : " ve taze önbelleğe yazıldı."));
         return mapGrid(birlesikSonuc);
       } else if (responseCode === 403) {
-        LOG.error("API Yetkilendirme Hatası (403). CONFIG.API_KEY değerini kontrol edin.");
+        LOG.error("API Yetkilendirme Hatası (403). API_KEY (Script Properties / CONFIG) değerini kontrol edin.");
         yetkisiz = true;
         break;
       } else if (responseCode === 429) {
@@ -496,8 +527,8 @@ function onEdit(e) {
   try {
     if (!e || !e.range) return;
 
-    var sheet = e.source.getActiveSheet();
     var range = e.range;
+    var sheet = range.getSheet();
 
     if (sheet.getName() !== CONFIG.SHEETS.DATA || range.getColumn() !== 2 || range.getRow() < 2) return;
 
@@ -513,9 +544,8 @@ function onEdit(e) {
     }
 
     if (!tarihCell.getValue()) {
-      var bugun = new Date();
-      bugun.setHours(0, 0, 0, 0);
-      tarihCell.setValue(bugun);
+      var p = Utilities.formatDate(new Date(), CONFIG.TIMEZONE || "GMT+3", "yyyy-MM-dd").split("-");
+      tarihCell.setValue(new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2])));
     }
 
     var ana = e.source.getSheetByName(CONFIG.SHEETS.MAIN) || e.source.getSheets()[0];
@@ -663,7 +693,7 @@ function gunlukKayit() {
     }
 
     var bugun = new Date();
-    var timeZone = ss.getSpreadsheetTimeZone();
+    var timeZone = CONFIG.TIMEZONE || "GMT+3";
     var islemTarihiStr = Utilities.formatDate(bugun, timeZone, "yyyy-MM-dd");
     var lastRow = arsiv.getLastRow();
 
@@ -701,7 +731,7 @@ function gunlukKayit() {
 }
 
 /* ============================================================
-   8. ARŞİVLEME (FORMÜL KORUMALI & GÜVENLİ), PERFORMANS MÜHÜRÜ & ZAMANLAYICILAR
+   8. ARŞİVLEME (DEĞER SABİTLEMELİ & GÜVENLİ), PERFORMANS MÜHÜRÜ & ZAMANLAYICILAR
    ============================================================ */
 function bitenleriArsivle() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -721,7 +751,7 @@ function bitenleriArsivle() {
       return;
     }
 
-    if (data.getLastRow() < 2) {
+    if (data.getLastRow() < 2 || data.getLastColumn() < 2) {
       ss.toast("DATA sayfasında arşivlenecek işlem bulunmuyor.", CONFIG.MENU_NAME, 4);
       return;
     }
@@ -739,7 +769,6 @@ function bitenleriArsivle() {
     var numRows = data.getLastRow() - 1;
     var numCols = data.getLastColumn();
     var rows = data.getRange(2, 1, numRows, numCols).getValues();
-    var formulas = data.getRange(2, 1, numRows, numCols).getFormulas();
 
     var bakiye = {};
     var tasfiyeVar = {};
@@ -762,7 +791,7 @@ function bitenleriArsivle() {
       if (!fon) continue;
 
       var adet = safeParseFloat(rows[i][3]);
-      var tutar = safeParseFloat(rows[i][5]);
+      var tutar = rows[i].length > 5 ? safeParseFloat(rows[i][5]) : 0;
       var manuel = rows[i].length >= 9 ? safeParseFloat(rows[i][8]) : 0;
 
       if (tur === "ALIS" || tur === "BEDELSIZ") {
@@ -779,8 +808,17 @@ function bitenleriArsivle() {
         }
         tasfiyeVar[fon] = true;
         tasfiyeBittiIsaretli[fon] = true;
-      } else if (tur === "BOS" && (manuel > 0 || tutar > 0)) {
-        tasfiyeVar[fon] = true;
+      } else if (tur === "BOS") {
+        if (manuel > 0) {
+          tasfiyeVar[fon] = true;
+        } else if (Math.abs(adet) > 0 || Math.abs(tutar) > 0) {
+          ss.toast(
+            "Satır " + (i + 2) + " içinde '" + fon + "' için işlem türü boş bırakılmış ancak adet/tutar girilmiş. Güvenlik için arşivleme durduruldu.",
+            CONFIG.MENU_NAME,
+            8
+          );
+          return;
+        }
       }
     }
 
@@ -801,11 +839,8 @@ function bitenleriArsivle() {
     for (var j = 0; j < rows.length; j++) {
       var fonKodu = String(rows[j][1] || "").toUpperCase().trim();
       if (fonKodu && bitenSet[fonKodu]) {
-        var korunanSatir = [];
-        for (var col = 0; col < numCols; col++) {
-          korunanSatir.push(formulas[j][col] !== "" ? formulas[j][col] : rows[j][col]);
-        }
-        movePayload.push(korunanSatir);
+        // Arşivlenen satırlarda kırık satır referansı oluşmaması için formül yerine hesaplanmış değer yazılır
+        movePayload.push(rows[j].slice());
         rowsToDelete.push(j + 2);
       }
     }
@@ -815,7 +850,7 @@ function bitenleriArsivle() {
       return;
     }
 
-    // 1. Önce BITEN_ISLEMLER sayfasına yaz ve yazımı doğrula
+    // 1. Önce BITEN_ISLEMLER sayfasına değer olarak yaz ve yazımı doğrula
     var hedefBaslangic = target.getLastRow() + 1;
     target.getRange(hedefBaslangic, 1, movePayload.length, numCols).setValues(movePayload);
     SpreadsheetApp.flush();
@@ -825,12 +860,12 @@ function bitenleriArsivle() {
       return;
     }
 
-    // 2. Yalnızca taşınan satırları alttan üste tek tek sil (aktif satırların formülleri korunur)
+    // 2. Yalnızca taşınan satırları alttan üste tek tek sil (aktif satırların formülleri DATA içinde korunur)
     for (var d = rowsToDelete.length - 1; d >= 0; d--) {
       data.deleteRow(rowsToDelete[d]);
     }
 
-    LOG.info(movePayload.length + " satır işlem arşivlendi.");
+    LOG.info(movePayload.length + " satır işlem değer olarak arşivlendi.");
     ss.toast(movePayload.length + " satır tamamlanmış işlem arşivlendi.", CONFIG.MENU_NAME, 4);
   } catch (err) {
     LOG.error("bitenleriArsivle hatası: " + err.message);
@@ -859,8 +894,9 @@ function aylikPerformansKaydet() {
     }
 
     var simdi = new Date();
-    var ayIdx = Number(Utilities.formatDate(simdi, "GMT+3", "M")) - 1;
-    var yilStr = Utilities.formatDate(simdi, "GMT+3", "yyyy");
+    var tz = CONFIG.TIMEZONE || "GMT+3";
+    var ayIdx = Number(Utilities.formatDate(simdi, tz, "M")) - 1;
+    var yilStr = Utilities.formatDate(simdi, tz, "yyyy");
     var ay = AYLAR_TR[ayIdx] + " " + yilStr;
 
     var saf = ana.getRange(CONFIG.CELLS.PURE_RETURN).getValue();
@@ -902,7 +938,7 @@ function aylikPerformansKaydet() {
 
 function otomatikYenile(e) {
   if (e) {
-    var saat = new Date().getHours();
+    var saat = Number(Utilities.formatDate(new Date(), CONFIG.TIMEZONE || "GMT+3", "H"));
     if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) {
       LOG.debug("Uyku saati, otomatik yenileme pas geçildi.");
       return;
@@ -932,7 +968,7 @@ function otomatikYenile(e) {
    ============================================================ */
 function apiUyandir(e) {
   if (e) {
-    var saat = new Date().getHours();
+    var saat = Number(Utilities.formatDate(new Date(), CONFIG.TIMEZONE || "GMT+3", "H"));
     if (saat >= CONFIG.SLEEP_START_HOUR && saat < CONFIG.SLEEP_END_HOUR) {
       LOG.debug("Uyku saati, API uyandırma pas geçildi.");
       return;
